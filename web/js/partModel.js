@@ -1,0 +1,404 @@
+// Assembly data model. CAD logic only: no DOM, no three.js.
+import {
+  add, sub, scale, dot, length, normalize, principalDirection, snapToGlobalAxis, rigidMatch,
+  quatToMat3, mat3MulVec,
+} from './geomMath.js';
+
+/** @typedef {import('./geomMath.js').Vec3} Vec3 */
+
+/**
+ * Locked axis of a part or group.
+ * mode: 'auto' (PCA), 'x' | 'y' | 'z' (global), 'custom' (dir + origin).
+ * @typedef {{mode: 'auto'|'x'|'y'|'z'|'custom', dir: Vec3, origin: Vec3|null, flip: boolean}} AxisSpec
+ */
+
+/**
+ * Shared mesh data (one per unique shape). Positions are local (centered).
+ * @typedef {{
+ *   index: number, position: Float32Array, normal: Float32Array|null, triangles: Uint32Array,
+ *   brepFaces: {first: number, last: number}[], bboxMin: Vec3, bboxMax: Vec3, autoDirLocal: Vec3, users: number
+ * }} GeometryData
+ */
+
+/**
+ * One body.
+ * @typedef {{
+ *   id: string, index: number, name: string, srcName: string, treePath: string, nodeId: string,
+ *   geometry: number, stepColor: string|null, color: string|null, opacity: number,
+ *   axis: AxisSpec, offset: number, group: string|null, visible: boolean,
+ *   explodeDir: 'auto'|'+'|'-'|'none',
+ *   quat: number[], pos: Vec3, center: Vec3, autoDir: Vec3, autoSnapped: string|null, size: number
+ * }} Part
+ */
+
+/**
+ * User group. All members move as one unit on the group axis.
+ * @typedef {{id: string, name: string, color: string, axis: AxisSpec, offset: number,
+ *   explodeDir: 'auto'|'+'|'-'|'none'}} Group
+ */
+
+/** @typedef {{id: string, name: string, path: string, children: TreeNode[], partIds: string[]}} TreeNode */
+
+/**
+ * A property change. kind 'groupObj' creates (value = Group) or deletes (value = null) a group.
+ * @typedef {{kind: 'part'|'group'|'global'|'groupObj', id: string, key: string, value: any}} Change
+ */
+
+export const AXIS_COLORS = { x: '#e5484d', y: '#30a46c', z: '#3e63dd', custom: '#8e4ec6' };
+export const DEFAULT_PART_COLOR = '#a7adb5';
+
+/** Deep copy for plain data. @template T @param {T} v @returns {T} */
+export const clone = (v) => (v === null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
+
+/** Linear RGB (0..1) to sRGB hex. @param {number[]} rgb */
+export function linearToHex(rgb) {
+  const enc = (c) => {
+    c = Math.min(1, Math.max(0, c));
+    const s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    return Math.round(s * 255).toString(16).padStart(2, '0');
+  };
+  return '#' + rgb.map(enc).join('');
+}
+
+/** Distinct palette color by index (golden angle hue). @param {number} i */
+export function paletteColor(i) {
+  const h = (i * 137.508) % 360;
+  return hslToHex(h, 0.62, 0.55);
+}
+
+/** @param {number} h @param {number} s @param {number} l */
+function hslToHex(h, s, l) {
+  const k = (n) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return '#' + [f(0), f(8), f(4)].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+}
+
+/** @returns {AxisSpec} */
+export const defaultAxis = () => ({ mode: 'auto', dir: [0, 0, 1], origin: null, flip: false });
+
+/**
+ * Make the model from the worker result.
+ * @param {{meshes: any[], root: any}} data
+ * @param {{fileName: string, units: string}} info
+ */
+export function buildModel(data, info) {
+  const model = new AssemblyModel();
+  model.fileName = info.fileName;
+  model.units = info.units;
+  const baseName = info.fileName.replace(/\.[^.]+$/, '') || 'model';
+
+  // 1. Unique geometry: find meshes that are a rigid copy of an earlier mesh.
+  /** @type {Map<string, number[]>} */
+  const buckets = new Map();
+  const meshXf = data.meshes.map((m, mi) => {
+    const pos = m.position;
+    const vcount = pos.length / 3;
+    const key = vcount + ':' + m.index.length + ':' + hashIndex(m.index);
+    const list = buckets.get(key) || [];
+    let bboxDiag = 0;
+    {
+      const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) {
+        mn[k] = Math.min(mn[k], pos[i + k]); mx[k] = Math.max(mx[k], pos[i + k]);
+      }
+      bboxDiag = length(sub(/** @type {Vec3} */ (mx), /** @type {Vec3} */ (mn)));
+    }
+    const tol = 1e-4 * bboxDiag + 1e-6;
+    for (const gi of list) {
+      const g = model.geometries[gi];
+      if (!sameIndex(g.triangles, m.index)) continue;
+      const hit = rigidMatch(g.position, pos, tol);
+      if (hit) { g.users++; return { geometry: gi, quat: hit.q, pos: hit.t }; }
+    }
+    // New unique geometry, centered at its vertex centroid.
+    const c = [0, 0, 0];
+    for (let i = 0; i < vcount; i++) for (let k = 0; k < 3; k++) c[k] += pos[3 * i + k] / vcount;
+    const local = new Float32Array(pos.length);
+    for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) local[i + k] = pos[i + k] - c[k];
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < local.length; i += 3) for (let k = 0; k < 3; k++) {
+      mn[k] = Math.min(mn[k], local[i + k]); mx[k] = Math.max(mx[k], local[i + k]);
+    }
+    const gi = model.geometries.length;
+    model.geometries.push({
+      index: gi, position: local, normal: m.normal || null, triangles: m.index,
+      brepFaces: m.brepFaces || [], bboxMin: /** @type {Vec3} */ (mn), bboxMax: /** @type {Vec3} */ (mx),
+      autoDirLocal: principalDirection(local, m.index), users: 1,
+    });
+    list.push(gi);
+    buckets.set(key, list);
+    void mi;
+    return { geometry: gi, quat: [1, 0, 0, 0], pos: /** @type {Vec3} */ (c) };
+  });
+
+  // 2. Walk the tree. Make parts in tree order.
+  let nodeCounter = 0;
+  /** @param {any} n @param {string} parentPath @param {string} nameWithIdx @returns {TreeNode} */
+  const walk = (n, parentPath, nameWithIdx) => {
+    const path = parentPath ? parentPath + '/' + nameWithIdx : nameWithIdx;
+    /** @type {TreeNode} */
+    const node = { id: 'n' + nodeCounter++, name: nameWithIdx.replace(/#\d+$/, ''), path, children: [], partIds: [] };
+    const seen = new Map();
+    for (const mi of n.meshes || []) {
+      const m = data.meshes[mi];
+      const srcName = (m.name || '').trim() || 'Part';
+      const k = (seen.get(srcName) || 0) + 1;
+      seen.set(srcName, k);
+      const xf = meshXf[mi];
+      const part = model._makePart(srcName, path + '/' + srcName + '#' + k, node.id, xf, m.color);
+      node.partIds.push(part.id);
+    }
+    const seenC = new Map();
+    for (const c of n.children || []) {
+      const nm = (c.name || '').trim() || 'Assembly';
+      const k = (seenC.get(nm) || 0) + 1;
+      seenC.set(nm, k);
+      node.children.push(walk(c, path, nm + '#' + k));
+    }
+    return node;
+  };
+  model.tree = walk(data.root, '', baseName + '#1');
+  model.tree.name = info.fileName;
+
+  // 3. Unique display names: "bolt", "bolt (2)", ...
+  const count = new Map();
+  for (const p of model.parts) count.set(p.srcName, (count.get(p.srcName) || 0) + 1);
+  const used = new Map();
+  for (const p of model.parts) {
+    if (count.get(p.srcName) > 1) {
+      const k = (used.get(p.srcName) || 0) + 1;
+      used.set(p.srcName, k);
+      p.name = k === 1 ? p.srcName : `${p.srcName} (${k})`;
+    }
+  }
+
+  // 4. Model bounds.
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (const p of model.parts) {
+    const g = model.geometries[p.geometry];
+    const R = quatToMat3(p.quat);
+    for (const cx of [g.bboxMin[0], g.bboxMax[0]]) for (const cy of [g.bboxMin[1], g.bboxMax[1]]) for (const cz of [g.bboxMin[2], g.bboxMax[2]]) {
+      const w = add(mat3MulVec(R, [cx, cy, cz]), p.pos);
+      for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], w[k]); mx[k] = Math.max(mx[k], w[k]); }
+    }
+  }
+  if (!model.parts.length) { mn.fill(0); mx.fill(1); }
+  model.center = /** @type {Vec3} */ (mn.map((v, k) => (v + mx[k]) / 2));
+  model.radius = Math.max(1e-6, length(sub(/** @type {Vec3} */ (mx), /** @type {Vec3} */ (mn))) / 2);
+  return model;
+}
+
+/** Cheap hash of an index array (samples). @param {Uint32Array|number[]} idx */
+function hashIndex(idx) {
+  let h = 2166136261;
+  const step = Math.max(1, Math.floor(idx.length / 64));
+  for (let i = 0; i < idx.length; i += step) { h ^= idx[i]; h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(16);
+}
+
+/** @param {ArrayLike<number>} a @param {ArrayLike<number>} b */
+function sameIndex(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+export class AssemblyModel extends EventTarget {
+  constructor() {
+    super();
+    this.fileName = '';
+    this.units = 'mm';
+    /** @type {GeometryData[]} */ this.geometries = [];
+    /** @type {Part[]} */ this.parts = [];
+    /** @type {Map<string, Part>} */ this.partById = new Map();
+    /** @type {Map<string, Group>} */ this.groups = new Map();
+    /** @type {TreeNode|null} */ this.tree = null;
+    /** @type {Vec3} */ this.center = [0, 0, 0];
+    this.radius = 1;
+    this.globals = { explode: 0, globalOpacity: 1, colorMode: 'step', singleColor: '#8fa3bf' };
+    this._groupCounter = 0;
+  }
+
+  /** @returns {Part} */
+  _makePart(srcName, treePath, nodeId, xf, rgb) {
+    const g = this.geometries[xf.geometry];
+    const R = quatToMat3(xf.quat);
+    const cLocal = /** @type {Vec3} */ (g.bboxMin.map((v, k) => (v + g.bboxMax[k]) / 2));
+    const snap = snapToGlobalAxis(normalize(mat3MulVec(R, g.autoDirLocal)), 5);
+    /** @type {Part} */
+    const p = {
+      id: 'p' + this.parts.length, index: this.parts.length, name: srcName, srcName, treePath, nodeId,
+      geometry: xf.geometry, stepColor: rgb ? linearToHex(rgb) : null, color: null, opacity: 1,
+      axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto',
+      quat: xf.quat, pos: xf.pos, center: add(mat3MulVec(R, cLocal), xf.pos),
+      autoDir: snap.dir, autoSnapped: snap.snapped,
+      size: length(sub(g.bboxMax, g.bboxMin)),
+    };
+    this.parts.push(p);
+    this.partById.set(p.id, p);
+    return p;
+  }
+
+  /** The unit that moves: the group if the part has one, else the part. @param {Part} p */
+  unitOf(p) {
+    return (p.group && this.groups.get(p.group)) || p;
+  }
+
+  /** @param {string} gid */
+  membersOf(gid) {
+    return this.parts.filter((p) => p.group === gid);
+  }
+
+  /** Rest center of a part or group. @param {Part|Group} u @returns {Vec3} */
+  restCenter(u) {
+    if ('center' in u) return u.center;
+    const m = this.membersOf(u.id);
+    if (!m.length) return this.center;
+    return scale(m.reduce((s, p) => add(s, p.center), /** @type {Vec3} */ ([0, 0, 0])), 1 / m.length);
+  }
+
+  /** Auto (PCA) direction of a part or group. @param {Part|Group} u @returns {Vec3} */
+  autoDir(u) {
+    if ('autoDir' in u) return u.autoDir;
+    const m = this.membersOf(u.id);
+    return m.length ? m[0].autoDir : [0, 0, 1];
+  }
+
+  /**
+   * Resolved axis line (world) of a part or group, at the rest position.
+   * @param {Part|Group} u @returns {{origin: Vec3, dir: Vec3}}
+   */
+  axisOf(u) {
+    const a = u.axis;
+    /** @type {Vec3} */
+    let d;
+    if (a.mode === 'x') d = [1, 0, 0];
+    else if (a.mode === 'y') d = [0, 1, 0];
+    else if (a.mode === 'z') d = [0, 0, 1];
+    else if (a.mode === 'custom') d = normalize(a.dir);
+    else d = this.autoDir(u);
+    if (a.flip) d = scale(d, -1);
+    return { origin: a.origin || this.restCenter(u), dir: d };
+  }
+
+  /** Explode offset (model units) of a unit for the global explode value. @param {Part|Group} u */
+  explodeOffset(u) {
+    const e = this.globals.explode;
+    if (!e || u.explodeDir === 'none') return 0;
+    const { dir } = this.axisOf(u);
+    const proj = dot(sub(this.restCenter(u), this.center), dir);
+    let sign = 0;
+    if (u.explodeDir === '+') sign = 1;
+    else if (u.explodeDir === '-') sign = -1;
+    else if (Math.abs(proj) > 1e-6 * this.radius) sign = Math.sign(proj);
+    return e * sign * (Math.abs(proj) + 0.25 * this.radius);
+  }
+
+  /** Total move of a part from its rest position. @param {Part} p @returns {Vec3} */
+  displacement(p) {
+    const u = this.unitOf(p);
+    const { dir } = this.axisOf(u);
+    return scale(dir, u.offset + this.explodeOffset(u));
+  }
+
+  /** Displayed color (sRGB hex) for the current color mode. @param {Part} p */
+  displayColor(p) {
+    if (p.color) return p.color;
+    const mode = this.globals.colorMode;
+    if (mode === 'part') return paletteColor(p.index);
+    if (mode === 'group') return (p.group && this.groups.get(p.group)?.color) || DEFAULT_PART_COLOR;
+    if (mode === 'single') return this.globals.singleColor;
+    if (mode === 'axis') {
+      const u = this.unitOf(p);
+      const d = this.axisOf(u).dir.map(Math.abs);
+      if (d[0] > 0.99999) return AXIS_COLORS.x;
+      if (d[1] > 0.99999) return AXIS_COLORS.y;
+      if (d[2] > 0.99999) return AXIS_COLORS.z;
+      return AXIS_COLORS.custom;
+    }
+    return p.stepColor || DEFAULT_PART_COLOR;
+  }
+
+  /** Effective opacity of a part (part x global). @param {Part} p */
+  displayOpacity(p) {
+    return Math.max(0, Math.min(1, p.opacity * this.globals.globalOpacity));
+  }
+
+  /** Read a value for a change. @param {Change} c */
+  read(c) {
+    if (c.kind === 'global') return clone(this.globals[c.key]);
+    if (c.kind === 'groupObj') return clone(this.groups.get(c.id) || null);
+    const obj = c.kind === 'part' ? this.partById.get(c.id) : this.groups.get(c.id);
+    return obj ? clone(obj[c.key]) : undefined;
+  }
+
+  /**
+   * Apply changes and send one 'change' event.
+   * @param {Change[]} changes
+   */
+  apply(changes) {
+    for (const c of changes) {
+      const v = clone(c.value);
+      if (c.kind === 'global') this.globals[c.key] = v;
+      else if (c.kind === 'groupObj') {
+        if (v) this.groups.set(c.id, v); else this.groups.delete(c.id);
+      } else {
+        const obj = c.kind === 'part' ? this.partById.get(c.id) : this.groups.get(c.id);
+        if (obj) obj[c.key] = v;
+      }
+    }
+    this.dispatchEvent(new CustomEvent('change', { detail: { changes } }));
+  }
+
+  /** New unique group id. */
+  newGroupId() {
+    let id;
+    do { id = 'g' + ++this._groupCounter; } while (this.groups.has(id));
+    return id;
+  }
+
+  /** Part ids under a tree node (recursive). @param {TreeNode} node @returns {string[]} */
+  partsUnder(node) {
+    const out = [...node.partIds];
+    for (const c of node.children) out.push(...this.partsUnder(c));
+    return out;
+  }
+
+  /** Find a tree node by id. @param {string} id @returns {TreeNode|null} */
+  findNode(id, node = this.tree) {
+    if (!node) return null;
+    if (node.id === id) return node;
+    for (const c of node.children) {
+      const r = this.findNode(id, c);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  // ---- change builders (used by commands) ----
+
+  /** Changes that put parts (and their groups) back at rest. @param {string[]} ids @returns {Change[]} */
+  resetChanges(ids) {
+    /** @type {Change[]} */
+    const out = [];
+    const groups = new Set();
+    for (const id of ids) {
+      const p = this.partById.get(id);
+      if (!p) continue;
+      if (p.group) groups.add(p.group);
+      else out.push({ kind: 'part', id, key: 'offset', value: 0 });
+    }
+    for (const g of groups) out.push({ kind: 'group', id: g, key: 'offset', value: 0 });
+    return out;
+  }
+
+  /** Changes that reset every move and the explode value. @returns {Change[]} */
+  resetAllChanges() {
+    return [
+      ...this.parts.map((p) => /** @type {Change} */ ({ kind: 'part', id: p.id, key: 'offset', value: 0 })),
+      ...[...this.groups.keys()].map((g) => /** @type {Change} */ ({ kind: 'group', id: g, key: 'offset', value: 0 })),
+      { kind: 'global', id: '', key: 'explode', value: 0 },
+    ];
+  }
+}

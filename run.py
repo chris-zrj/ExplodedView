@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""STEP Explode Viewer launcher.
+
+Run:  python run.py                (opens the app window)
+      python run.py --tests        (opens the unit tests)
+      python run.py --no-browser   (server only, prints the URL)
+
+Standard library only. Python 3.9 or newer.
+The server is local (127.0.0.1) and read-only. STEP files are read by the
+page itself and are never sent to this server.
+"""
+import argparse
+import http.server
+import os
+import shutil
+import signal
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+WEB_DIR = ROOT / "web"
+
+# Seconds with no heartbeat before the server stops.
+HEARTBEAT_TIMEOUT = 10.0
+# Longer wait for the first heartbeat (browser start can be slow).
+FIRST_HEARTBEAT_TIMEOUT = 90.0
+
+# MIME types are set here so a bad Windows registry cannot break module loading.
+MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".step": "application/octet-stream",
+    ".stp": "application/octet-stream",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+}
+
+
+class State:
+    """Shared state between the HTTP threads and the watchdog."""
+
+    def __init__(self):
+        self.last_beat = None  # time of the last heartbeat, None = none yet
+        self.started = time.monotonic()
+        self.bye = False  # page said it is closing
+        self.lock = threading.Lock()
+
+    def beat(self):
+        with self.lock:
+            self.last_beat = time.monotonic()
+            self.bye = False
+
+
+STATE = State()
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    """Static files from web/ plus /api/heartbeat and /api/bye."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(WEB_DIR), **kwargs)
+
+    def guess_type(self, path):
+        ext = os.path.splitext(str(path))[1].lower()
+        return MIME_TYPES.get(ext, "application/octet-stream")
+
+    def end_headers(self):
+        # No cache: always serve the current files.
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
+    def translate_path(self, path):
+        # /samples/... comes from the samples/ folder next to web/.
+        clean = path.split("?", 1)[0].split("#", 1)[0]
+        if clean.startswith("/samples/"):
+            name = os.path.basename(clean)
+            target = (ROOT / "samples" / name).resolve()
+            if target.parent == (ROOT / "samples").resolve():
+                return str(target)
+        return super().translate_path(path)
+
+    def list_directory(self, path):
+        self.send_error(404, "Not found")
+        return None
+
+    def _api(self):
+        p = self.path.split("?", 1)[0]
+        if p == "/api/heartbeat":
+            STATE.beat()
+        elif p == "/api/bye":
+            with STATE.lock:
+                STATE.bye = True
+                STATE.last_beat = time.monotonic()
+        else:
+            return False
+        # Read and drop any request body.
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)
+        self.send_response(204)
+        self.end_headers()
+        return True
+
+    def do_GET(self):
+        if not self._api():
+            super().do_GET()
+
+    def do_POST(self):
+        if not self._api():
+            self.send_error(405, "Method not allowed")
+
+    def log_message(self, fmt, *args):
+        # Quiet: log only errors.
+        if len(args) > 1 and str(args[1])[:1] in ("4", "5"):
+            sys.stderr.write("[server] " + (fmt % args) + "\n")
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+def find_browser():
+    """Return the path of Edge or Chrome (or Chromium), or None."""
+    cands = []
+    if sys.platform.startswith("win"):
+        envs = [os.environ.get(k) for k in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
+        for base in [e for e in envs if e]:
+            cands.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+        for base in [e for e in envs if e]:
+            cands.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    elif sys.platform == "darwin":
+        cands += [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        ]
+    else:
+        for name in ("microsoft-edge", "microsoft-edge-stable", "google-chrome",
+                     "google-chrome-stable", "chromium", "chromium-browser"):
+            p = shutil.which(name)
+            if p:
+                cands.append(p)
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def open_window(url):
+    """Open an app window (no address bar). Return the process or None."""
+    exe = find_browser()
+    if exe:
+        # Own profile folder: the window gets its own process, so its exit
+        # tells us the window closed. It also keeps the theme setting.
+        profile = Path(tempfile.gettempdir()) / "step-explode-viewer-profile"
+        profile.mkdir(parents=True, exist_ok=True)
+        args = [
+            exe,
+            "--app=" + url,
+            "--user-data-dir=" + str(profile),
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-timer-throttling",
+            "--window-size=1440,900",
+        ]
+        try:
+            return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            print("Could not start browser:", e)
+    print("Edge/Chrome not found. Opening the default browser.")
+    webbrowser.open(url)
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description="STEP Explode Viewer")
+    ap.add_argument("--port", type=int, default=0, help="port (default: free port)")
+    ap.add_argument("--no-browser", action="store_true", help="do not open a window")
+    ap.add_argument("--no-timeout", action="store_true", help="do not stop on missing heartbeat")
+    ap.add_argument("--tests", action="store_true", help="open the browser unit tests (tests.html)")
+    opts = ap.parse_args()
+
+    if sys.version_info < (3, 9):
+        print("Python 3.9 or newer is necessary.")
+        return 1
+    if not (WEB_DIR / "index.html").is_file():
+        print("web/index.html not found next to run.py")
+        return 1
+
+    # Ctrl+C must always work, also when the parent process ignores SIGINT.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    httpd = Server(("127.0.0.1", opts.port), Handler)
+    port = httpd.server_address[1]
+    url = "http://127.0.0.1:%d/%s" % (port, "tests.html" if opts.tests else "index.html")
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    print("STEP Explode Viewer: " + url)
+    print("Close the window or push Ctrl+C to stop.")
+
+    proc = None if opts.no_browser else open_window(url)
+
+    reason = ""
+    try:
+        while True:
+            time.sleep(0.5)
+            if opts.no_timeout:
+                continue
+            now = time.monotonic()
+            with STATE.lock:
+                last, bye = STATE.last_beat, STATE.bye
+            if last is None:
+                if now - STATE.started > FIRST_HEARTBEAT_TIMEOUT:
+                    reason = "no page connected"
+                    break
+            elif bye and now - last > 3.0:
+                # Page closed and did not come back (a reload sends a new beat).
+                reason = "window closed"
+                break
+            elif now - last > HEARTBEAT_TIMEOUT:
+                reason = "no heartbeat for %d s" % HEARTBEAT_TIMEOUT
+                break
+    except KeyboardInterrupt:
+        reason = "Ctrl+C"
+    finally:
+        print("Stopping server (%s)." % (reason or "exit"))
+        httpd.shutdown()
+        httpd.server_close()
+        if proc is not None and proc.poll() is None and reason == "Ctrl+C":
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

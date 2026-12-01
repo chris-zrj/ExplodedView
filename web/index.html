@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STEP Explode Viewer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/app.css">
+  <!-- Local module paths. No CDN. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+  <!-- JSZip is a UMD script: it sets window.JSZip. -->
+  <script src="vendor/jszip/jszip.min.js"></script>
+</head>
+<body>
+  <header id="toolbar">
+    <div class="brand">STEP Explode</div>
+    <button id="btnOpen" class="primary" title="Open a STEP file">Open file</button>
+    <input id="fileInput" type="file" accept=".step,.stp,.STEP,.STP" hidden>
+    <span class="sep"></span>
+    <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+    <button id="btnRedo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+    <span class="sep"></span>
+    <button id="btnResetSel" title="Reset the selected parts">Reset sel.</button>
+    <button id="btnResetAll" title="Reset all parts and the explode value">Reset all</button>
+    <span class="sep"></span>
+    <button id="btnFit" title="Fit to view (F)">Fit</button>
+    <button data-view="front" title="Front view">Front</button>
+    <button data-view="top" title="Top view">Top</button>
+    <button data-view="right" title="Right view">Right</button>
+    <button data-view="iso" title="Iso view">Iso</button>
+    <span class="sep"></span>
+    <label class="inline" title="Explode all parts along their axes">Explode
+      <input id="explode" type="range" min="0" max="200" value="0" step="1">
+    </label>
+    <span class="grow"></span>
+    <button id="btnCapture" class="primary" title="Capture screenshot (P)">Capture</button>
+    <button id="btnTheme" title="Light / dark theme">Theme</button>
+    <button id="btnHelp" title="Help">?</button>
+  </header>
+
+  <main id="main">
+    <aside id="left" class="panel">
+      <div class="panel-head">
+        <input id="treeFilter" type="search" placeholder="Filter parts…">
+      </div>
+      <div class="row-actions">
+        <button id="btnShowAll" title="Show all parts (Shift+H)">Show all</button>
+        <button id="btnHide" title="Hide selected (H)">Hide</button>
+        <button id="btnIsolate" title="Show only the selected parts (I)">Isolate</button>
+        <button id="btnGhost" title="Make all non-selected parts transparent (G)" aria-pressed="false">Ghost others</button>
+      </div>
+      <div id="tree" class="tree" tabindex="0"></div>
+      <div class="panel-sub">
+        <div class="sub-title">Groups <button id="btnGroup" class="small" title="Make a group from the selected parts">+ Group from selection</button></div>
+        <div id="groupList"></div>
+      </div>
+    </aside>
+
+    <section id="viewport">
+      <div id="dropHint" class="center-msg">
+        <div class="big">Drop a STEP file here</div>
+        <div>or use <b>Open file</b>. The file stays on your computer.</div>
+        <button id="btnSample" class="link">Load the sample assembly</button>
+      </div>
+      <div id="dropOverlay" hidden><div>Drop the .step / .stp file</div></div>
+      <div id="progress" hidden>
+        <div class="spinner"></div>
+        <div id="progressText">Loading…</div>
+        <div class="bar"><div id="progressBar"></div></div>
+      </div>
+      <div id="errorBox" hidden>
+        <div class="err-title">Could not load the file</div>
+        <div id="errorText"></div>
+        <button id="btnErrClose">Close</button>
+      </div>
+      <div id="pickHint" hidden></div>
+      <div id="thumbs" hidden>
+        <div id="thumbList"></div>
+        <div class="thumb-actions">
+          <button id="btnZip" title="Download all screenshots as ZIP">ZIP</button>
+          <button id="btnClearShots" title="Delete all screenshots">Clear</button>
+        </div>
+      </div>
+    </section>
+
+    <aside id="right" class="panel">
+      <details open>
+        <summary>Selected part</summary>
+        <div id="props"></div>
+      </details>
+      <details open>
+        <summary>Display</summary>
+        <div id="display"></div>
+      </details>
+      <details>
+        <summary>Section and camera</summary>
+        <div id="sectionCam"></div>
+      </details>
+      <details>
+        <summary>Screenshot and video</summary>
+        <div id="capture"></div>
+      </details>
+      <details>
+        <summary>Session</summary>
+        <div id="session"></div>
+      </details>
+    </aside>
+  </main>
+
+  <footer id="status">
+    <span id="stFile">No file</span>
+    <span id="stUnits"></span>
+    <span id="stParts"></span>
+    <span id="stSel"></span>
+    <span id="stFps"></span>
+    <span class="grow"></span>
+    <span id="stMsg"></span>
+  </footer>
+
+  <dialog id="helpDlg">
+    <h3>STEP Explode Viewer</h3>
+    <ul>
+      <li><b>Open:</b> drop a .step/.stp file or use Open file.</li>
+      <li><b>Move a part:</b> drag it with the left mouse button (or one finger). It moves on its axis only.</li>
+      <li><b>Turn the camera:</b> drag on empty space, or hold <kbd>Alt</kbd> and drag on a part. Right button pans. Wheel zooms.</li>
+      <li><b>Select:</b> click. <kbd>Ctrl</kbd>+click adds/removes. <kbd>Shift</kbd>+click selects a range in the list.</li>
+      <li><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo, <kbd>P</kbd> capture, <kbd>F</kbd> fit,
+        <kbd>H</kbd> hide, <kbd>Shift+H</kbd> show all, <kbd>I</kbd> isolate, <kbd>G</kbd> ghost others, <kbd>Esc</kbd> clear selection.</li>
+      <li>Double-click a name in the list to rename it.</li>
+    </ul>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
