@@ -204,3 +204,11 @@ table.keys td:first-child { font-weight: bold; white-space: nowrap; }
 #status { position: absolute; bottom: 0; left: 0; right: 0; height: 22px; display: flex; align-items: center; gap: 2px; padding: 1px 2px; background: var(--face); white-space: nowrap; overflow: hidden; }
 #status .pane { box-shadow: inset 1px 1px var(--shadow), inset -1px -1px var(--hi); padding: 2px 6px; height: 19px; overflow: hidden; text-overflow: ellipsis; }
 #status .pane:empty { display: none; }
+
+/* --- update dialog --- */
+.update-dlg { width: 520px; }
+.update-list { background: var(--window); color: var(--wtext); max-height: 180px; overflow: auto; padding: 4px 6px; margin: 4px 0; }
+.update-dlg .err { color: var(--err); }
+.update-dlg ol { margin: 4px 0; padding-left: 20px; }
+.stopped { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; }
+.stopped .window { width: 380px; }

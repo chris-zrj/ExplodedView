@@ -18,6 +18,7 @@ import { CapturePanel } from './ui/capturePanel.js';
 import { SessionPanel } from './ui/sessionPanel.js';
 import { GroupList } from './ui/groupList.js';
 import { MenuBar } from './ui/menuBar.js';
+import { UpdateDialog } from './ui/updateDialog.js';
 import { $, h } from './ui/dom.js';
 import { sub, quatToMat3 } from './geomMath.js';
 
@@ -101,6 +102,8 @@ export class App {
     this.applyTheme(readPref('theme') || 'classic');
     this._renderPanels();
     this.capture.renderStrip();
+    this.updates = new UpdateDialog(this);
+    setTimeout(() => this.updates.autoCheck(), 3000);
     this._syncToolbar();
     setInterval(() => { $('stFps').textContent = this.viewer.fps ? this.viewer.fps + ' fps' : ''; }, 500);
   }
@@ -829,6 +832,8 @@ export class App {
       { title: 'Help', items: [
         { label: 'Controls…', action: () => $('helpDlg').showModal() },
         { label: 'Unit tests', action: () => window.open('tests.html', '_blank') },
+        '-',
+        { label: 'Check for updates…', action: () => this.updates.open() },
       ] },
     ]);
   }
@@ -958,7 +963,12 @@ export class App {
     if (this.model && this.stack.canUndo && !confirm('Exit? Unsaved changes will be lost.')) return;
     navigator.sendBeacon?.('/api/quit');
     window.close();
-    setTimeout(() => { document.body.innerHTML = '<p style="padding:20px">The viewer has stopped. You can close this window.</p>'; }, 300);
+    setTimeout(() => this.stopped('The viewer has stopped. You can close this window.'), 300);
+  }
+
+  /** Cover the window with a message (the server is gone). @param {string} msg */
+  stopped(msg) {
+    document.body.append(h('div', { class: 'stopped' }, h('div', { class: 'window' }, h('div', { class: 'title' }, 'STEP Explode Viewer'), h('div', { class: 'body' }, msg))));
   }
 
   /** @param {string} theme */

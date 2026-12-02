@@ -3,6 +3,24 @@
 Open a STEP assembly, move each part along one locked axis, and capture
 screenshots. The app runs on your computer. The STEP file stays on your computer.
 
+## Install (with Git, for one-click updates)
+
+```
+git clone https://github.com/chris-zrj/ExplodedView
+cd ExplodedView
+python tools/make_shortcut.py
+```
+
+(Or use GitHub Desktop: File > Clone repository.) Then start the app from the
+desktop shortcut. **Help > Check for updates** shows the new changes on GitHub
+and updates with one click (a `git pull`, fast-forward only). The app also checks
+quietly when it starts (at most every 12 hours) and puts a note in the status bar.
+If only web files changed, the window reloads; if the launcher changed, the app
+restarts in a new window. Your session files and settings stay. If files in the
+folder were changed by hand, the update stops and tells you which ones.
+
+A copy from a ZIP works too, but it cannot update itself.
+
 ## Run
 
 ```
@@ -186,7 +204,7 @@ web/js/session.js           session JSON save/load
 web/js/scene.js             three.js viewer
 web/js/screenshot.js        PNG capture, clipboard, ZIP, WebM
 web/js/selection.js         selection state
-web/js/ui/*.js              menu bar, tabs, tree, panels, color drop-down
+web/js/ui/*.js              menu bar, tabs, tree, panels, color drop-down, update dialog
 web/icon.png, web/icon.ico  app icon (made by tools/make_icon.py)
 run.pyw                     start with no console (Windows: double-click)
 web/js/main.js              app wiring
@@ -253,6 +271,9 @@ A session file has a `version` (now 2). The rules:
 - When a file is newer than the app, the status bar says so.
 
 ## Known limits
+
+- Updates need Git on the PATH and a copy made with `git clone`. The update only
+  fast-forwards: it never merges or overwrites your own commits or changed files.
 
 - occt-import-js returns meshes with the transforms already applied. The app
   finds repeated parts again (same triangle order + rigid transform) and shares

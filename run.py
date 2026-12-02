@@ -12,6 +12,7 @@ page itself and are never sent to this server.
 """
 import argparse
 import http.server
+import json
 import os
 import shutil
 import signal
@@ -25,6 +26,7 @@ import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+REPO_URL = "https://github.com/chris-zrj/ExplodedView"
 WEB_DIR = ROOT / "web"
 
 # Seconds with no heartbeat before the server stops.
@@ -99,8 +101,45 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404, "Not found")
         return None
 
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _update_api(self, p):
+        """Update check and pull. Only for this page: POST, own host, custom header
+        (a custom header makes other web sites need a preflight that we never allow)."""
+        if self.command != "POST" or self.headers.get("X-SEV") != "1":
+            self.send_error(403, "Forbidden")
+            return
+        host = self.headers.get("Host", "")
+        if not (host.startswith("127.0.0.1:") or host.startswith("localhost:")):
+            self.send_error(403, "Forbidden")
+            return
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)
+        try:
+            if p == "/api/update/check":
+                self._json(update_check())
+            elif p == "/api/update/apply":
+                self._json(update_apply())
+            elif p == "/api/update/restart":
+                self._json({"ok": True})
+                restart_app()
+            else:
+                self.send_error(404, "Not found")
+        except Exception as e:  # report, do not crash the server
+            self._json({"ok": False, "error": str(e)})
+
     def _api(self):
         p = self.path.split("?", 1)[0]
+        if p.startswith("/api/update/"):
+            self._update_api(p)
+            return True
         if p == "/api/heartbeat":
             STATE.beat()
         elif p == "/api/quit":
@@ -137,6 +176,92 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+
+# ---------------------------------------------------------------- updates with git
+
+def git(*args, timeout=90):
+    """Run git in the app folder. Returns CompletedProcess, or None if git is not installed."""
+    exe = shutil.which("git")
+    if not exe:
+        return None
+    kw = {}
+    if sys.platform.startswith("win"):
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW: no console flash
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    return subprocess.run([exe, "-C", str(ROOT)] + list(args), capture_output=True, text=True,
+                          timeout=timeout, env=env, stdin=subprocess.DEVNULL, **kw)
+
+
+def _out(r):
+    return (r.stdout or "").strip() if r is not None and r.returncode == 0 else ""
+
+
+def update_check():
+    """Fetch and compare with the upstream branch. Does not change any file."""
+    if not shutil.which("git"):
+        return {"ok": False, "reason": "nogit", "repo": REPO_URL,
+                "error": "Git is not installed. Install Git (or GitHub Desktop), then clone the repository."}
+    top = _out(git("rev-parse", "--show-toplevel"))
+    if not top or Path(top).resolve() != ROOT:
+        return {"ok": False, "reason": "norepo", "repo": REPO_URL,
+                "error": "This copy was not installed with Git (for example from a ZIP)."}
+    cur = _out(git("log", "-1", "--format=%h|%cs|%s"))
+    branch = _out(git("rev-parse", "--abbrev-ref", "HEAD"))
+    upstream = _out(git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"))
+    info = {"ok": True, "current": cur, "branch": branch, "upstream": upstream,
+            "remote": _out(git("remote", "get-url", "origin")) or REPO_URL}
+    if not upstream:
+        info.update(ok=False, reason="noupstream", error="Branch '%s' has no upstream branch on GitHub." % branch)
+        return info
+    f = git("fetch", "--quiet", "--prune")
+    if f.returncode != 0:
+        info.update(ok=False, reason="fetch", error="Could not reach GitHub: " + (f.stderr or "").strip()[-300:])
+        return info
+    behind = int(_out(git("rev-list", "--count", "HEAD..@{u}")) or 0)
+    ahead = int(_out(git("rev-list", "--count", "@{u}..HEAD")) or 0)
+    log = _out(git("log", "--format=%h|%cs|%s", "-n", "30", "HEAD..@{u}"))
+    st = git("status", "--porcelain", "--untracked-files=no")
+    dirty = st.stdout if st is not None and st.returncode == 0 else ""  # no strip: column 1 can be a space
+    info.update(behind=behind, ahead=ahead, dirty=[l[3:] for l in dirty.splitlines() if l],
+                commits=[dict(zip(("sha", "date", "subject"), l.split("|", 2))) for l in log.splitlines() if l])
+    return info
+
+
+def update_apply():
+    """Fast-forward to the upstream branch. Refuses if it cannot fast-forward cleanly."""
+    info = update_check()
+    if not info.get("ok"):
+        return info
+    if info["behind"] == 0:
+        return dict(info, updated=False, message="Already up to date.")
+    if info["dirty"]:
+        return dict(info, ok=False, reason="dirty",
+                    error="Files were changed in this folder: " + ", ".join(info["dirty"][:6])
+                    + ". Commit or undo them (for example in GitHub Desktop), then update.")
+    old = _out(git("rev-parse", "HEAD"))
+    r = git("merge", "--ff-only", "@{u}")
+    if r.returncode != 0:
+        return dict(info, ok=False, reason="merge",
+                    error="Could not update (your copy has its own commits?): " + (r.stderr or "").strip()[-300:])
+    changed = _out(git("diff", "--name-only", old, "HEAD")).splitlines()
+    # The page reloads itself. Python files need a restart of the app.
+    restart = any(c.endswith(".py") and not c.startswith("tools/") for c in changed)
+    return dict(info, updated=True, changed=changed, restart=restart,
+                current=_out(git("log", "-1", "--format=%h|%cs|%s")))
+
+
+def restart_app():
+    """Start a new copy of the app (it opens a new window), then stop this one."""
+    args = [sys.executable, str(ROOT / "run.py")]
+    kw = {"cwd": str(ROOT), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if sys.platform.startswith("win"):
+        kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen(args, **kw)
+    with STATE.lock:
+        STATE.quit = True
 
 
 def find_browser():
