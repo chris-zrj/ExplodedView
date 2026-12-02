@@ -100,16 +100,21 @@ export function neighbors(model, boxes, idx) {
   return out.sort((a, b) => b.w - a.w).slice(0, 14);
 }
 
+// Cost of using a color that is already used once more. Bigger than the cost of a near-match
+// with a neighbor, so unused colors come first and a color repeats only when the palette is full.
+const REUSE_COST = 40;
+
 /**
  * Best palette color: far from the colors of the neighbors (weighted), early palette colors first.
+ * With usage (color -> count so far), a color used before costs more, so colors spread out.
  * @param {{color: string, w: number}[]} near @param {string|null} avoid a color to change away from
- * @param {string[]} [palette]
+ * @param {string[]} [palette] @param {Map<string, number>} [usage]
  */
-export function bestColor(near, avoid = null, palette = DISTINCT) {
+export function bestColor(near, avoid = null, palette = DISTINCT, usage = null) {
   let best = palette[0], bestCost = Infinity;
   palette.forEach((c, k) => {
     if (avoid && deltaE(c, avoid) < 12) return;
-    let cost = 0.6 * k;
+    let cost = 0.6 * k + REUSE_COST * (usage?.get(c) || 0);
     for (const n of near) cost += n.w * Math.max(0, 55 - deltaE(c, n.color));
     if (cost < bestCost) { bestCost = cost; best = c; }
   });
@@ -161,9 +166,11 @@ export function partModeColors(model, sameName = false, seed = 0) {
   const order = keys.map((_, i) => i).sort((a, b) => adj[b].size - adj[a].size || a - b);
   /** @type {(string|undefined)[]} */
   const col = keys.map(() => undefined);
+  const usage = new Map(); // how often each color is used so far: spread the palette over all nodes
   for (const a of order) {
     const near = [...adj[a]].filter(([b]) => col[b]).map(([b, w]) => ({ color: /** @type {string} */ (col[b]), w }));
-    col[a] = bestColor(near, null, palette);
+    col[a] = bestColor(near, null, palette, usage);
+    usage.set(/** @type {string} */ (col[a]), (usage.get(/** @type {string} */ (col[a])) || 0) + 1);
   }
   return new Map(model.parts.map((p) => [p.id, /** @type {string} */ (col[/** @type {number} */ (kIdx.get(keyOf(p)))])]));
 }
