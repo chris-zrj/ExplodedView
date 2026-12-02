@@ -120,6 +120,9 @@ export class DisplayPanel {
         .map(([val, t]) => h('option', { value: val, selected: m && m.globals.colorMode === val }, t))));
     mode.addEventListener('change', () => app.change('Color mode', [{ kind: 'global', id: '', key: 'colorMode', value: mode.value }]));
     fsCol.append(field('Mode', mode));
+    const sameName = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!(m && m.globals.colorSameName), disabled: !m || m.globals.colorMode !== 'part' }));
+    sameName.addEventListener('change', () => app.change('Same name color', [{ kind: 'global', id: '', key: 'colorSameName', value: sameName.checked }]));
+    fsCol.append(h('div', { class: 'field' }, h('span', {}), h('label', { class: 'inline', title: 'In By part mode: parts with the same name get the same color' }, sameName, 'Same name, same color')));
     fsCol.append(field('Single', app.colorEdit('Single color', m ? m.globals.singleColor : '#8fa3bf',
       (x) => [{ kind: 'global', id: '', key: 'singleColor', value: x }, { kind: 'global', id: '', key: 'colorMode', value: 'single' }])));
     fsCol.append(h('div', { class: 'note' }, 'Order: part color, then painted group color, then the mode.'));

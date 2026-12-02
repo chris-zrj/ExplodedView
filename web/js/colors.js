@@ -116,17 +116,30 @@ export function distinctColors(model, ids, asOne = false) {
 }
 
 /**
- * Colors for "By part" mode: neighbors differ. Greedy, parts with most neighbors first.
- * @param {AssemblyModel} model @returns {Map<string, string>}
+ * Colors for "By part" mode: neighbors differ. Greedy, most-connected first.
+ * With sameName, all parts that have the same name (source name, "(2)" ignored) are one node: one color.
+ * @param {AssemblyModel} model @param {boolean} [sameName] @returns {Map<string, string>}
  */
-export function partModeColors(model) {
+export function partModeColors(model, sameName = false) {
   const boxes = partBoxes(model);
-  const nb = model.parts.map((_, i) => neighbors(model, boxes, new Set([i])));
-  const order = model.parts.map((_, i) => i).sort((a, b) => nb[b].length - nb[a].length || a - b);
-  const col = new Map();
-  for (const i of order) {
-    const near = nb[i].filter((n) => col.has(n.i)).map((n) => ({ color: col.get(n.i), w: n.w }));
-    col.set(i, bestColor(near));
+  const keyOf = (/** @type {any} */ p) => (sameName ? p.srcName : p.id);
+  const keys = [...new Set(model.parts.map(keyOf))];
+  const kIdx = new Map(keys.map((k, i) => [k, i]));
+  // adj[a]: neighbor node -> weight (the strongest contact of any part of node a)
+  const adj = keys.map(() => /** @type {Map<number, number>} */ (new Map()));
+  model.parts.forEach((p, i) => {
+    const a = /** @type {number} */ (kIdx.get(keyOf(p)));
+    for (const n of neighbors(model, boxes, new Set([i]))) {
+      const b = /** @type {number} */ (kIdx.get(keyOf(model.parts[n.i])));
+      if (b !== a) adj[a].set(b, Math.max(adj[a].get(b) || 0, n.w));
+    }
+  });
+  const order = keys.map((_, i) => i).sort((a, b) => adj[b].size - adj[a].size || a - b);
+  /** @type {(string|undefined)[]} */
+  const col = keys.map(() => undefined);
+  for (const a of order) {
+    const near = [...adj[a]].filter(([b]) => col[b]).map(([b, w]) => ({ color: /** @type {string} */ (col[b]), w }));
+    col[a] = bestColor(near);
   }
-  return new Map(model.parts.map((p, i) => [p.id, col.get(i)]));
+  return new Map(model.parts.map((p) => [p.id, /** @type {string} */ (col[/** @type {number} */ (kIdx.get(keyOf(p)))])]));
 }

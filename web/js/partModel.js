@@ -119,6 +119,8 @@ export const defaultGlobals = () => ({
   explodeGap: 0.25,
   globalOpacity: 1,
   colorMode: 'step',
+  // In "By part" mode: parts with the same name get the same color.
+  colorSameName: false,
   singleColor: '#8fa3bf',
   // Callout labels: mode 'off' | 'all' | 'marked' (only parts with show = true).
   labels: {
@@ -416,7 +418,11 @@ export class AssemblyModel extends EventTarget {
     if (g && (g.paint || mode === 'group')) return g.color; // a painted group colors only its members
     if (mode === 'part') {
       // Distinct colors; parts that touch get different ones. Made once (stable while you move parts).
-      if (!this._partColors) this._partColors = partModeColors(this);
+      const same = !!this.globals.colorSameName;
+      if (!this._partColors || this._partColorsSame !== same) {
+        this._partColors = partModeColors(this, same);
+        this._partColorsSame = same;
+      }
       return this._partColors.get(p.id) || paletteColor(p.index);
     }
     if (mode === 'group') return p.stepColor || DEFAULT_PART_COLOR; // parts not in a group keep the STEP color
