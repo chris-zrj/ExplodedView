@@ -95,6 +95,16 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; white-space:
 /* --- main layout --- */
 #main { position: absolute; top: 51px; bottom: 22px; left: 0; right: 0; display: flex; gap: 3px; padding: 3px; }
 #center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+/* Pane splitters: the line between two panes. Drag it (or use the arrow keys when it has focus). */
+.splitter { flex: none; position: relative; touch-action: none; user-select: none; }
+.splitter.v { width: 5px; cursor: col-resize; }
+.splitter.h { height: 5px; cursor: row-resize; }
+.splitter::after { content: ''; position: absolute; background: var(--shadow); }
+.splitter.v::after { left: 2px; top: 0; bottom: 0; width: 1px; box-shadow: 1px 0 0 var(--hi); }
+.splitter.h::after { top: 2px; left: 0; right: 0; height: 1px; box-shadow: 0 1px 0 var(--hi); }
+.splitter:hover::after, .splitter.dragging::after { background: var(--sel); }
+.splitter:focus { outline: none; }
+.splitter:focus-visible::after { background: var(--sel); }
 #shots { flex: none; height: 108px; }
 .shots-empty { align-self: center; padding: 0 6px; }
 .pt-btns { display: flex; gap: 2px; }
@@ -140,7 +150,7 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; white-space:
 /* --- group boxes and fields --- */
 fieldset { border: 1px solid var(--shadow); box-shadow: 1px 1px var(--hi), inset 1px 1px var(--hi); margin: 0 0 8px; padding: 4px 6px 6px; min-width: 0; max-width: 100%; }
 fieldset > * { min-width: 0; }
-legend { padding: 0 3px; }
+legend { padding: 0 3px; background: var(--face); }
 .field { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: center; gap: 4px; margin: 3px 0; }
 .field > label { color: var(--text); }
 .field .ctl { display: flex; align-items: center; gap: 3px; min-width: 0; }

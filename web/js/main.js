@@ -20,6 +20,7 @@ import { GroupList } from './ui/groupList.js';
 import { MenuBar } from './ui/menuBar.js';
 import { UpdateDialog } from './ui/updateDialog.js';
 import { $, h } from './ui/dom.js';
+import { initSplitters } from './ui/splitters.js';
 import { sub, quatToMat3 } from './geomMath.js';
 
 /** @typedef {import('./partModel.js').Change} Change */
@@ -98,6 +99,7 @@ export class App {
     this._wireDrop();
     this._wireKeys();
     this._wireLabelEditing();
+    initSplitters();
     this._startHeartbeat();
     this.applyTheme(readPref('theme') || 'classic');
     this._renderPanels();
