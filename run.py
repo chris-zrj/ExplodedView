@@ -27,6 +27,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 REPO_URL = "https://github.com/chris-zrj/ExplodedView"
+APP_ID = "step-explode-viewer"
+# Fixed port: the browser keeps settings per address (with port), so they stay between starts.
+DEFAULT_PORT = 47820
 WEB_DIR = ROOT / "web"
 
 # Seconds with no heartbeat before the server stops.
@@ -140,6 +143,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if p.startswith("/api/update/"):
             self._update_api(p)
             return True
+        if p == "/api/ping":
+            self._json({"app": APP_ID})
+            return True
         if p == "/api/heartbeat":
             STATE.beat()
         elif p == "/api/quit":
@@ -175,7 +181,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # POSIX: lets a restarted copy take the port at once (two listeners are still not allowed).
+    # Windows: off, because there it would let two programs share the port.
+    allow_reuse_address = not sys.platform.startswith("win")
+
+    def server_bind(self):
+        # HTTPServer.server_bind calls socket.getfqdn(), which can stall for seconds
+        # on macOS (network name lookup). We do not need the name.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
 
 # ---------------------------------------------------------------- updates with git
@@ -253,7 +269,7 @@ def update_apply():
 
 def restart_app():
     """Start a new copy of the app (it opens a new window), then stop this one."""
-    args = [sys.executable, str(ROOT / "run.py")]
+    args = [sys.executable, str(ROOT / "run.py"), "--wait-port"]
     kw = {"cwd": str(ROOT), "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if sys.platform.startswith("win"):
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -262,6 +278,16 @@ def restart_app():
     subprocess.Popen(args, **kw)
     with STATE.lock:
         STATE.quit = True
+
+
+def app_running(port):
+    """True if this app answers on the port."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=2) as r:
+            return json.loads(r.read().decode("utf-8")).get("app") == APP_ID
+    except Exception:
+        return False
 
 
 def find_browser():
@@ -292,13 +318,43 @@ def find_browser():
     return None
 
 
-def open_window(url):
-    """Open an app window (no address bar). Return the process or None."""
+def profile_dir():
+    """Browser profile for the app window, in a folder that is kept (not temp)."""
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "STEP Explode Viewer" / "browser-profile"
+
+
+def open_tab(url):
+    """macOS: open a normal tab in Chrome or Edge (else the default browser).
+    A separate app-mode Chrome on macOS opens an empty window at start and on every
+    Dock click, so a tab in the browser that is already open works better there."""
+    for app in ("Google Chrome", "Microsoft Edge"):
+        for base in ("/Applications", os.path.expanduser("~/Applications")):
+            if os.path.isdir(os.path.join(base, app + ".app")):
+                try:
+                    subprocess.run(["open", "-a", app, url], check=True, timeout=30)
+                    return
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    webbrowser.open(url)
+
+
+def open_window(url, mode="auto"):
+    """Open the app. mode: 'app' (window without address bar), 'tab', or 'auto'
+    (tab on macOS, app window elsewhere). Returns the browser process or None."""
+    if mode == "tab" or (mode == "auto" and sys.platform == "darwin"):
+        open_tab(url)
+        return None
     exe = find_browser()
     if exe:
-        # Own profile folder: the window gets its own process, so its exit
-        # tells us the window closed. It also keeps the theme setting.
-        profile = Path(tempfile.gettempdir()) / "step-explode-viewer-profile"
+        # Own profile folder: the window gets its own process. It is kept between
+        # starts, so the browser does not do its first-start work each time.
+        profile = profile_dir()
         profile.mkdir(parents=True, exist_ok=True)
         args = [
             exe,
@@ -361,10 +417,13 @@ def main():
 
 def run():
     ap = argparse.ArgumentParser(description="STEP Explode Viewer")
-    ap.add_argument("--port", type=int, default=0, help="port (default: free port)")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT, help="port (default %d; 0 = any free port)" % DEFAULT_PORT)
+    ap.add_argument("--window", choices=("auto", "app", "tab"), default=os.environ.get("SEV_WINDOW", "auto"),
+                    help="app = window without address bar, tab = browser tab, auto = tab on macOS, app elsewhere")
     ap.add_argument("--no-browser", action="store_true", help="do not open a window")
     ap.add_argument("--no-timeout", action="store_true", help="do not stop on missing heartbeat")
     ap.add_argument("--tests", action="store_true", help="open the browser unit tests (tests.html)")
+    ap.add_argument("--wait-port", action="store_true", help=argparse.SUPPRESS)  # used by the update restart
     opts = ap.parse_args()
 
     if sys.version_info < (3, 9):
@@ -378,14 +437,32 @@ def run():
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
 
-    httpd = Server(("127.0.0.1", opts.port), Handler)
+    httpd = None
+    # After an update restart, the old copy still holds the port for a moment.
+    for _ in range(40 if opts.wait_port else 1):
+        try:
+            httpd = Server(("127.0.0.1", opts.port), Handler)
+            break
+        except OSError:
+            if opts.wait_port:
+                time.sleep(0.25)
+    if httpd is None:
+        # Port in use. If it is this app (already running), just open it again and stop.
+        if opts.port and app_running(opts.port):
+            url = "http://127.0.0.1:%d/%s" % (opts.port, "tests.html" if opts.tests else "index.html")
+            print("Already running: " + url)
+            if not opts.no_browser:
+                open_window(url, opts.window)
+            return 0
+        print("Port %d is in use; using a free port (settings of this run are not kept)." % opts.port)
+        httpd = Server(("127.0.0.1", 0), Handler)  # something else uses the port
     port = httpd.server_address[1]
     url = "http://127.0.0.1:%d/%s" % (port, "tests.html" if opts.tests else "index.html")
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print("STEP Explode Viewer: " + url)
     print("Close the window or push Ctrl+C to stop.")
 
-    proc = None if opts.no_browser else open_window(url)
+    proc = None if opts.no_browser else open_window(url, opts.window)
 
     reason = ""
     try:

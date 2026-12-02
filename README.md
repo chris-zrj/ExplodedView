@@ -30,8 +30,16 @@ python run.py
 ```
 
 You need only Python 3.9 or newer. No install. No internet.
-The app opens in Edge or Chrome as an app window (no address bar). If the
-script does not find Edge or Chrome, it opens your default browser.
+On Windows and Linux the app opens in Edge or Chrome as an app window (no address
+bar). On macOS it opens as a tab in Chrome or Edge (or your default browser):
+Chrome on macOS opens an extra empty window around app-mode windows, so a tab
+works better there. Choose with `--window app` or `--window tab` (or the
+environment variable `SEV_WINDOW`). If you start the app while it is already
+running, it only opens it again.
+
+The app uses port 47820, so the browser keeps your settings (theme, view options,
+recent colors) between starts. If something else uses that port, the app takes a
+free port for that run (settings of that run are not kept).
 
 Close the window (or File > Exit) to stop. The server stops 3 to 10 seconds
 later. Ctrl+C in the terminal also stops it.
@@ -63,7 +71,9 @@ Other options:
 |---|---|
 | `python run.py --tests` | Opens the unit tests (`web/tests.html`). |
 | `python run.py --no-browser` | Starts the server only and shows the URL. |
-| `python run.py --port 8080` | Uses this port (default: a free port). |
+| `python run.py --port 8080` | Uses this port (default 47820; 0 = any free port). |
+| `python run.py --window app` | App window without address bar (default on Windows/Linux). |
+| `python run.py --window tab` | Browser tab (default on macOS). |
 
 ## How to use
 
