@@ -26,15 +26,25 @@ import {
  *   id: string, index: number, name: string, srcName: string, treePath: string, nodeId: string,
  *   geometry: number, stepColor: string|null, color: string|null, opacity: number,
  *   axis: AxisSpec, offset: number, group: string|null, visible: boolean,
- *   explodeDir: 'auto'|'+'|'-'|'none',
+ *   explodeDir: 'auto'|'+'|'-'|'none', label: LabelSpec, cut: boolean, initialName: string,
  *   quat: number[], pos: Vec3, center: Vec3, autoDir: Vec3, autoSnapped: string|null, size: number
  * }} Part
  */
 
 /**
  * User group. All members move as one unit on the group axis.
- * @typedef {{id: string, name: string, color: string, axis: AxisSpec, offset: number,
+ * paint = true: the group color is used for the members in every color mode.
+ * @typedef {{id: string, name: string, color: string, paint?: boolean, axis: AxisSpec, offset: number,
  *   explodeDir: 'auto'|'+'|'-'|'none'}} Group
+ */
+
+/**
+ * Callout label of a part. null fields use the automatic value.
+ * text: label text (null = part name). show: null = follow the label mode, true / false = always / never.
+ * dx, dy: label offset from the anchor in screen pixels (null = automatic).
+ * anchor: point in part-local coordinates (null = part center). size: font size override.
+ * @typedef {{text: string|null, show: boolean|null, dx: number|null, dy: number|null,
+ *   anchor: Vec3|null, size: number|null}} LabelSpec
  */
 
 /** @typedef {{id: string, name: string, path: string, children: TreeNode[], partIds: string[]}} TreeNode */
@@ -76,6 +86,35 @@ function hslToHex(h, s, l) {
 
 /** @returns {AxisSpec} */
 export const defaultAxis = () => ({ mode: 'auto', dir: [0, 0, 1], origin: null, flip: false });
+
+/** @returns {LabelSpec} */
+export const defaultLabel = () => ({ text: null, show: null, dx: null, dy: null, anchor: null, size: null });
+
+/** Model-wide settings. All are undoable and saved in the session. */
+export const defaultGlobals = () => ({
+  explode: 0,
+  globalOpacity: 1,
+  colorMode: 'step',
+  singleColor: '#8fa3bf',
+  // Callout labels: mode 'off' | 'all' | 'marked' (only parts with show = true).
+  labels: {
+    mode: 'off', font: 'Tahoma', size: 12, bold: false, text: '#000000',
+    box: 'box', bg: '#ffffff', bgOn: true, border: '#000000',
+    leader: '#000000', leaderWidth: 1, end: 'dot',
+  },
+  // Trace lines from the start position to the current position.
+  traces: { show: true, color: '#606060', width: 1.5, dashed: true },
+  // Section planes. mode 'slice': each plane removes its side. 'cutaway': only the region
+  // that all planes remove is cut (corner cut). pos: 0..1 across the model box.
+  section: {
+    mode: 'slice', caps: true, capColor: '',
+    planes: [
+      { axis: 'x', on: false, pos: 0.5, flip: false },
+      { axis: 'y', on: false, pos: 0.5, flip: false },
+      { axis: 'z', on: false, pos: 0.5, flip: false },
+    ],
+  },
+});
 
 /**
  * Make the model from the worker result.
@@ -170,6 +209,7 @@ export function buildModel(data, info) {
       const k = (used.get(p.srcName) || 0) + 1;
       used.set(p.srcName, k);
       p.name = k === 1 ? p.srcName : `${p.srcName} (${k})`;
+      p.initialName = p.name;
     }
   }
 
@@ -216,7 +256,7 @@ export class AssemblyModel extends EventTarget {
     /** @type {TreeNode|null} */ this.tree = null;
     /** @type {Vec3} */ this.center = [0, 0, 0];
     this.radius = 1;
-    this.globals = { explode: 0, globalOpacity: 1, colorMode: 'step', singleColor: '#8fa3bf' };
+    this.globals = defaultGlobals();
     this._groupCounter = 0;
   }
 
@@ -231,6 +271,7 @@ export class AssemblyModel extends EventTarget {
       id: 'p' + this.parts.length, index: this.parts.length, name: srcName, srcName, treePath, nodeId,
       geometry: xf.geometry, stepColor: rgb ? linearToHex(rgb) : null, color: null, opacity: 1,
       axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto',
+      label: defaultLabel(), cut: true, initialName: srcName,
       quat: xf.quat, pos: xf.pos, center: add(mat3MulVec(R, cLocal), xf.pos),
       autoDir: snap.dir, autoSnapped: snap.snapped,
       size: length(sub(g.bboxMax, g.bboxMin)),
@@ -306,8 +347,10 @@ export class AssemblyModel extends EventTarget {
   displayColor(p) {
     if (p.color) return p.color;
     const mode = this.globals.colorMode;
+    const g = p.group ? this.groups.get(p.group) : null;
+    if (g && (g.paint || mode === 'group')) return g.color; // a painted group colors only its members
     if (mode === 'part') return paletteColor(p.index);
-    if (mode === 'group') return (p.group && this.groups.get(p.group)?.color) || DEFAULT_PART_COLOR;
+    if (mode === 'group') return p.stepColor || DEFAULT_PART_COLOR; // parts not in a group keep the STEP color
     if (mode === 'single') return this.globals.singleColor;
     if (mode === 'axis') {
       const u = this.unitOf(p);
@@ -390,6 +433,39 @@ export class AssemblyModel extends EventTarget {
       else out.push({ kind: 'part', id, key: 'offset', value: 0 });
     }
     for (const g of groups) out.push({ kind: 'group', id: g, key: 'offset', value: 0 });
+    return out;
+  }
+
+  /** World position of the label anchor (moves with the part). @param {Part} p @returns {Vec3} */
+  labelAnchor(p) {
+    const d = this.displacement(p);
+    const a = p.label && p.label.anchor;
+    const base = a ? add(mat3MulVec(quatToMat3(p.quat), a), p.pos) : p.center;
+    return add(base, d);
+  }
+
+  /** True if the label of this part is shown. @param {Part} p */
+  labelShown(p) {
+    const mode = this.globals.labels.mode;
+    if (mode === 'off' || !p.visible) return false;
+    const s = p.label ? p.label.show : null;
+    return mode === 'all' ? s !== false : s === true;
+  }
+
+  /** Changes back to the state just after loading (all edits, groups and settings). @returns {Change[]} */
+  resetSessionChanges() {
+    /** @type {Change[]} */
+    const out = [];
+    for (const p of this.parts) {
+      const init = { name: p.initialName, axis: defaultAxis(), offset: 0, color: null, opacity: 1, visible: true,
+        group: null, explodeDir: 'auto', label: defaultLabel(), cut: true };
+      for (const [k, v] of Object.entries(init)) {
+        if (JSON.stringify(p[k]) !== JSON.stringify(v)) out.push({ kind: 'part', id: p.id, key: k, value: v });
+      }
+    }
+    for (const id of this.groups.keys()) out.push({ kind: 'groupObj', id, key: '*', value: null });
+    const g = defaultGlobals();
+    for (const k of Object.keys(g)) out.push({ kind: 'global', id: '', key: k, value: g[k] });
     return out;
   }
 

@@ -1,3 +1,4 @@
 __pycache__/
 *.pyc
 samples/sample_assembly_cq.step
+web/_testfiles/

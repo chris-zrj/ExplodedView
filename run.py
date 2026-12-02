@@ -2,6 +2,7 @@
 """STEP Explode Viewer launcher.
 
 Run:  python run.py                (opens the app window)
+      run.pyw / desktop shortcut   (same, with no console window)
       python run.py --tests        (opens the unit tests)
       python run.py --no-browser   (server only, prints the URL)
 
@@ -56,6 +57,7 @@ class State:
         self.last_beat = None  # time of the last heartbeat, None = none yet
         self.started = time.monotonic()
         self.bye = False  # page said it is closing
+        self.quit = False  # File > Exit
         self.lock = threading.Lock()
 
     def beat(self):
@@ -101,6 +103,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         p = self.path.split("?", 1)[0]
         if p == "/api/heartbeat":
             STATE.beat()
+        elif p == "/api/quit":
+            with STATE.lock:
+                STATE.quit = True
         elif p == "/api/bye":
             with STATE.lock:
                 STATE.bye = True
@@ -188,7 +193,48 @@ def open_window(url):
     return None
 
 
+LOG_FILE = Path(tempfile.gettempdir()) / "step-explode-viewer.log"
+
+
+def no_console():
+    """True when started with pythonw (no console): print goes nowhere."""
+    return sys.stdout is None or sys.stderr is None or Path(sys.executable).stem.lower() == "pythonw"
+
+
+def use_log_file():
+    """Without a console, write all output to a log file."""
+    f = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = f
+    print("\n--- start", time.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+def error_box(msg):
+    """Show an error when there is no console (tkinter is in the standard library)."""
+    try:
+        import tkinter
+        from tkinter import messagebox
+        root = tkinter.Tk()
+        root.withdraw()
+        messagebox.showerror("STEP Explode Viewer", msg)
+        root.destroy()
+    except Exception:
+        pass
+
+
 def main():
+    if no_console():
+        use_log_file()
+    try:
+        return run()
+    except Exception as e:  # show start errors also without a console
+        import traceback
+        traceback.print_exc()
+        if no_console() or sys.stdout is not sys.__stdout__:
+            error_box("The viewer could not start:\n%s\n\nLog: %s" % (e, LOG_FILE))
+        return 1
+
+
+def run():
     ap = argparse.ArgumentParser(description="STEP Explode Viewer")
     ap.add_argument("--port", type=int, default=0, help="port (default: free port)")
     ap.add_argument("--no-browser", action="store_true", help="do not open a window")
@@ -200,8 +246,7 @@ def main():
         print("Python 3.9 or newer is necessary.")
         return 1
     if not (WEB_DIR / "index.html").is_file():
-        print("web/index.html not found next to run.py")
-        return 1
+        raise RuntimeError("web/index.html not found next to run.py")
 
     # Ctrl+C must always work, also when the parent process ignores SIGINT.
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -225,7 +270,10 @@ def main():
                 continue
             now = time.monotonic()
             with STATE.lock:
-                last, bye = STATE.last_beat, STATE.bye
+                last, bye, quit_ = STATE.last_beat, STATE.bye, STATE.quit
+            if quit_:
+                reason = "File > Exit"
+                break
             if last is None:
                 if now - STATE.started > FIRST_HEARTBEAT_TIMEOUT:
                     reason = "no page connected"

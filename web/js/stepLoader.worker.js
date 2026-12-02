@@ -46,7 +46,9 @@ function detectUnit(bytes) {
 }
 
 self.onmessage = async (ev) => {
-  const { id, buffer, fileName } = ev.data;
+  const { id, buffer, fileName, quality } = ev.data;
+  // Mesh quality: smaller deflection = more triangles = smoother fillets.
+  const Q = { draft: [0.002, 0.5], normal: [0.0008, 0.3], fine: [0.0003, 0.15] }[quality] || [0.0008, 0.3];
   const post = (msg, transfer) => self.postMessage({ id, ...msg }, transfer || []);
   try {
     const bytes = new Uint8Array(buffer);
@@ -62,8 +64,8 @@ self.onmessage = async (ev) => {
     const result = occt.ReadStepFile(bytes, {
       linearUnit: unit.occt,
       linearDeflectionType: 'bounding_box_ratio',
-      linearDeflection: 0.001,
-      angularDeflection: 0.5,
+      linearDeflection: Q[0],
+      angularDeflection: Q[1],
     });
     if (!result || !result.success) throw new Error('OpenCascade could not read this STEP file.');
     if (!result.meshes || result.meshes.length === 0) throw new Error('The file has no solid bodies with geometry.');

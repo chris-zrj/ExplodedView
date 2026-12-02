@@ -8,6 +8,8 @@ import { CommandStack, SetPropsCommand, CompositeCommand } from './commands.js';
 import { buildModel } from './partModel.js';
 import { serializeSession, sessionToChanges } from './session.js';
 import { shotFileName } from './screenshot.js';
+import { featureEdges } from './edges.js';
+import { parseHex } from './ui/colorField.js';
 
 const results = [];
 function test(name, fn) {
@@ -287,6 +289,10 @@ test('session JSON round trip', () => {
     { kind: 'part', id: a.parts[1].id, key: 'group', value: 'g1' },
     { kind: 'global', id: '', key: 'colorMode', value: 'group' },
     { kind: 'global', id: '', key: 'explode', value: 0.4 },
+    { kind: 'part', id: a.parts[0].id, key: 'label', value: { text: 'Custom', show: true, dx: 12, dy: -30, anchor: [1, 2, 3], size: 18 } },
+    { kind: 'part', id: a.parts[2].id, key: 'cut', value: false },
+    { kind: 'global', id: '', key: 'labels', value: { ...a.globals.labels, mode: 'marked', font: 'Arial', end: 'arrow' } },
+    { kind: 'global', id: '', key: 'section', value: { ...a.globals.section, mode: 'cutaway', planes: a.globals.section.planes.map((p, i) => ({ ...p, on: i < 2, pos: 0.3 })) } },
   ]);
   const cam = { position: [1, 2, 3], target: [0, 0, 0] };
   const json = JSON.parse(JSON.stringify(serializeSession(a, { camera: cam, bookmarks: [{ name: 'v', camera: cam }] })));
@@ -313,6 +319,127 @@ test('session: bad file gives an error', () => {
   let threw = false;
   try { sessionToChanges(makeModel(), { hello: 1 }); } catch { threw = true; }
   assert(threw);
+});
+
+// ---- edges ---------------------------------------------------------------------------------
+/** Geometry data like partModel makes it. */
+function geo(mesh, faces) {
+  const p = mesh.position, mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], p[i + k]); mx[k] = Math.max(mx[k], p[i + k]); }
+  return { position: p, triangles: mesh.index, brepFaces: faces, bboxMin: mn, bboxMax: mx };
+}
+test('edges: box has 12 edges (B-rep faces = 6 sides)', () => {
+  const b = box(4, 3, 2);
+  const faces = [0, 1, 2, 3, 4, 5].map((i) => ({ first: 2 * i, last: 2 * i + 1 }));
+  near(featureEdges(geo(b, faces)).length / 6, 12, 0);
+});
+test('edges: no lines inside a round face (fillet-like), only at face borders', () => {
+  // Disk: side = 1 face (48 strips), caps = 2 faces. Edges: the two circles only.
+  const d = disk(10, 2, 48);
+  const n = 48;
+  // triangle order in disk(): per i: 2 side tris then (if i>0 && j>0) 2 cap tris -> build face ids by normal
+  const tri = d.index, P = d.position, faceOf = [];
+  for (let t = 0; t < tri.length / 3; t++) {
+    const z = [0, 1, 2].map((k) => P[3 * tri[3 * t + k] + 2]);
+    faceOf.push(z.every((v) => v === 0) ? 1 : z.every((v) => v === 2) ? 2 : 0);
+  }
+  // featureEdges needs contiguous ranges: sort triangles by face.
+  const order = [...faceOf.keys()].sort((a, b) => faceOf[a] - faceOf[b]);
+  const idx = new Uint32Array(order.flatMap((t) => [tri[3 * t], tri[3 * t + 1], tri[3 * t + 2]]));
+  const sorted = order.map((t) => faceOf[t]);
+  const faces = [0, 1, 2].map((f) => ({ first: sorted.indexOf(f), last: sorted.lastIndexOf(f) }));
+  const segs = featureEdges(geo({ position: P, index: idx }, faces)).length / 6;
+  near(segs, 2 * n, 0, 'segments');
+  // Without B-rep data, a coarse disk (8 sides, 45 degrees) gives side lines too.
+  const c = disk(10, 2, 8);
+  assert(featureEdges(geo(c, [])).length / 6 > 16, 'fallback should draw side lines');
+});
+test('edges: tangent face borders can be hidden', () => {
+  // Two coplanar quads as two faces: tangent border drawn only with tangent = true.
+  const pos = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0, 2, 1, 0]);
+  const idx = new Uint32Array([0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2]);
+  const g = geo({ position: pos, index: idx }, [{ first: 0, last: 1 }, { first: 2, last: 3 }]);
+  near(featureEdges(g, { tangent: true }).length / 6, 7, 0); // 6 border + 1 tangent
+  near(featureEdges(g, { tangent: false }).length / 6, 6, 0);
+});
+
+// ---- colors ---------------------------------------------------------------------------------
+test('hex color input', () => {
+  assert(parseHex('#FF8800') === '#ff8800');
+  assert(parseHex('ff8800') === '#ff8800');
+  assert(parseHex('#f80') === '#ff8800');
+  assert(parseHex(' 0a0B0c ') === '#0a0b0c');
+  assert(parseHex('#ff88') === null && parseHex('red') === null && parseHex('') === null);
+});
+test('painted group colors only its members, in any color mode', () => {
+  const m = makeModel();
+  const [a, b] = [byName(m, 'pin'), byName(m, 'pin (2)')];
+  const other = byName(m, 'plate');
+  const before = m.displayColor(other);
+  m.apply([
+    { kind: 'groupObj', id: 'g1', key: '*', value: { id: 'g1', name: 'G', color: '#ffcc00', paint: true, axis: { mode: 'z', dir: [0, 0, 1], origin: null, flip: false }, offset: 0, explodeDir: 'auto' } },
+    { kind: 'part', id: a.id, key: 'group', value: 'g1' }, { kind: 'part', id: b.id, key: 'group', value: 'g1' },
+  ]);
+  for (const mode of ['step', 'part', 'axis', 'single', 'group']) {
+    m.apply([{ kind: 'global', id: '', key: 'colorMode', value: mode }]);
+    assert(m.displayColor(a) === '#ffcc00' && m.displayColor(b) === '#ffcc00', mode);
+  }
+  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'step' }]);
+  assert(m.displayColor(other) === before, 'other part changed');
+  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'group' }]);
+  assert(m.displayColor(other) === before, 'ungrouped part should keep its STEP color in By group');
+  m.apply([{ kind: 'part', id: a.id, key: 'color', value: '#112233' }]);
+  assert(m.displayColor(a) === '#112233', 'part color wins');
+});
+
+// ---- labels and reset session -----------------------------------------------------------------
+test('label show rules', () => {
+  const m = makeModel();
+  const p = m.parts[0];
+  assert(!m.labelShown(p));
+  m.apply([{ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'all' } }]);
+  assert(m.labelShown(p));
+  m.apply([{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, show: false } }]);
+  assert(!m.labelShown(p));
+  m.apply([{ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'marked' } },
+    { kind: 'part', id: p.id, key: 'label', value: { ...p.label, show: true } }]);
+  assert(m.labelShown(p) && !m.labelShown(m.parts[1]));
+});
+test('label anchor moves with the part', () => {
+  const m = makeModel();
+  const p = byName(m, 'block');
+  m.apply([{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, anchor: [1, 2, 3] } }]);
+  const a0 = m.labelAnchor(p);
+  m.apply([{ kind: 'part', id: p.id, key: 'offset', value: 10 }]);
+  const a1 = m.labelAnchor(p), d = m.displacement(p);
+  nearVec([a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]], d, 1e-9);
+});
+test('reset session undoes all edits in one step', () => {
+  const m = makeModel();
+  const st = new CommandStack();
+  const p = m.parts[0];
+  st.execute(new SetPropsCommand(m, 'e', [
+    { kind: 'part', id: p.id, key: 'offset', value: 3 }, { kind: 'part', id: p.id, key: 'name', value: 'X' },
+    { kind: 'part', id: p.id, key: 'cut', value: false },
+    { kind: 'groupObj', id: 'g1', key: '*', value: { id: 'g1', name: 'G', color: '#f00', axis: { mode: 'z', dir: [0, 0, 1], origin: null, flip: false }, offset: 0, explodeDir: 'auto' } },
+    { kind: 'global', id: '', key: 'section', value: { ...m.globals.section, mode: 'cutaway' } },
+  ]));
+  const fresh = JSON.stringify(serializeSession(makeModel()));
+  st.execute(new SetPropsCommand(m, 'reset', m.resetSessionChanges()));
+  assert(JSON.stringify(serializeSession(m)) === fresh, 'not the loaded state');
+  st.undo();
+  assert(p.offset === 3 && p.name === 'X' && m.groups.has('g1') && m.globals.section.mode === 'cutaway', 'undo failed');
+});
+test('session: old file without labels/section gets defaults', () => {
+  const m = makeModel();
+  const json = serializeSession(m);
+  delete json.globals.section;
+  json.globals.labels = { mode: 'all' };
+  for (const p of json.parts) { delete p.label; delete p.cut; }
+  const r = sessionToChanges(m, json);
+  m.apply(r.changes);
+  assert(m.globals.labels.mode === 'all' && m.globals.labels.font === 'Tahoma', 'labels merge');
+  assert(m.globals.section.planes.length === 3);
 });
 
 // ---- misc ----------------------------------------------------------------------------------

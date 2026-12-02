@@ -1,0 +1,211 @@
+// Callout labels: text boxes with leader lines to an anchor point on the part.
+// Drawn on a 2D canvas over the 3D view, and into screenshots.
+// Drag a label to move it. Drag its anchor dot to put the anchor on another point of the part.
+
+/** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
+/** @typedef {import('./partModel.js').Part} Part */
+
+/**
+ * One laid-out label (CSS pixels, relative to the canvas).
+ * @typedef {{partId: string, ax: number, ay: number, x: number, y: number, w: number, h: number,
+ *   dx: number, dy: number, lines: string[], font: string, size: number}} LabelItem
+ */
+
+const PAD_X = 5, PAD_Y = 3;
+
+export class Annotations {
+  /**
+   * @param {import('./scene.js').Viewer} viewer
+   * @param {() => AssemblyModel|null} getModel
+   * @param {() => Set<string>} getSelection
+   */
+  constructor(viewer, getModel, getSelection) {
+    this.viewer = viewer;
+    this.getModel = getModel;
+    this.getSelection = getSelection;
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'overlay-canvas';
+    viewer.container.appendChild(this.canvas);
+    this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
+    /** @type {LabelItem[]} */ this.items = [];
+    this.measure = /** @type {CanvasRenderingContext2D} */ (document.createElement('canvas').getContext('2d'));
+    viewer.addEventListener('render', () => this.draw());
+    viewer.addEventListener('resize', () => this._resize());
+    this._resize();
+  }
+
+  _resize() {
+    const c = this.canvas;
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.max(1, Math.round(c.clientWidth * dpr));
+    this.canvas.height = Math.max(1, Math.round(c.clientHeight * dpr));
+    this.draw();
+  }
+
+  /** Compute label boxes. @returns {LabelItem[]} */
+  layout() {
+    const model = this.getModel();
+    const out = [];
+    if (!model || model.globals.labels.mode === 'off') return out;
+    const st = model.globals.labels;
+    const v = this.viewer;
+    const mid = v.project(model.center);
+    for (const p of model.parts) {
+      if (!model.labelShown(p)) continue;
+      const mesh = v.meshes.get(p.id);
+      if (!mesh || /** @type {any} */ (mesh.material).opacity < 0.05) continue;
+      let aw = model.labelAnchor(p);
+      // Anchor cut away by the section: use the part center; hide only if that is cut away too.
+      if (isClippedVec(v, aw, p)) {
+        const d = model.displacement(p);
+        aw = [p.center[0] + d[0], p.center[1] + d[1], p.center[2] + d[2]];
+        if (isClippedVec(v, aw, p)) continue;
+      }
+      const a = v.project(aw);
+      if (!a.front) continue;
+      const size = p.label.size || st.size;
+      const font = `${st.bold ? 'bold ' : ''}${size}px ${quoteFont(st.font)}`;
+      this.measure.font = font;
+      const lines = String(p.label.text ?? p.name).split('\n');
+      const tw = Math.max(...lines.map((l) => this.measure.measureText(l).width));
+      const w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(lines.length * size * 1.2) + 2 * PAD_Y;
+      let dx = p.label.dx, dy = p.label.dy;
+      if (dx === null || dy === null) {
+        // Automatic place: away from the model center on the screen.
+        let ux = a.x - mid.x, uy = a.y - mid.y;
+        const l = Math.hypot(ux, uy);
+        if (l < 1) { ux = 0.7; uy = -0.7; } else { ux /= l; uy /= l; }
+        dx = ux * 70 + (ux >= 0 ? w / 2 : -w / 2);
+        dy = uy * 50;
+      }
+      out.push({ partId: p.id, ax: a.x, ay: a.y, x: a.x + dx - w / 2, y: a.y + dy - h / 2, w, h, dx, dy, lines, font, size });
+    }
+    return out;
+  }
+
+  /** Draw on the overlay (or on a given context, for screenshots). @param {CanvasRenderingContext2D} [ctx] @param {number} [scale] */
+  draw(ctx, scale) {
+    const own = !ctx;
+    const model = this.getModel();
+    if (own) {
+      ctx = this.ctx;
+      scale = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+    const c = /** @type {CanvasRenderingContext2D} */ (ctx);
+    if (!model) { this.items = []; return; }
+    const items = this.layout();
+    if (own) this.items = items;
+    if (!items.length) return;
+    const st = model.globals.labels;
+    const sel = own ? this.getSelection() : new Set();
+    c.save();
+    c.setTransform(/** @type {number} */ (scale), 0, 0, /** @type {number} */ (scale), 0, 0);
+    for (const it of items) {
+      const lw = Math.max(0.5, st.leaderWidth);
+      // Leader: from the anchor to the nearest point of the box (or the underline end).
+      let lx, ly;
+      if (st.box === 'underline') {
+        ly = it.y + it.h;
+        lx = it.ax < it.x + it.w / 2 ? it.x : it.x + it.w;
+      } else {
+        lx = Math.max(it.x, Math.min(it.ax, it.x + it.w));
+        ly = Math.max(it.y, Math.min(it.ay, it.y + it.h));
+      }
+      c.strokeStyle = st.leader;
+      c.fillStyle = st.leader;
+      c.lineWidth = lw;
+      c.lineCap = 'round';
+      const inside = it.ax >= it.x && it.ax <= it.x + it.w && it.ay >= it.y && it.ay <= it.y + it.h;
+      if (!inside) {
+        c.beginPath();
+        c.moveTo(lx, ly);
+        c.lineTo(it.ax, it.ay);
+        c.stroke();
+        drawEnd(c, st.end, it.ax, it.ay, lx, ly, lw);
+      }
+      // Box
+      if (st.box === 'box') {
+        if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
+        c.strokeStyle = st.border;
+        c.lineWidth = 1;
+        c.strokeRect(Math.round(it.x) + 0.5, Math.round(it.y) + 0.5, Math.round(it.w), Math.round(it.h));
+      } else if (st.box === 'underline') {
+        if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
+        c.strokeStyle = st.leader;
+        c.lineWidth = lw;
+        c.beginPath(); c.moveTo(it.x, it.y + it.h); c.lineTo(it.x + it.w, it.y + it.h); c.stroke();
+      } else if (st.bgOn) {
+        c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h);
+      }
+      // Text
+      c.font = it.font;
+      c.fillStyle = st.text;
+      c.textBaseline = 'top';
+      it.lines.forEach((l, i) => c.fillText(l, it.x + PAD_X, it.y + PAD_Y + i * it.size * 1.2 + it.size * 0.05));
+      // Selected: dotted focus rectangle (screen only).
+      if (sel.has(it.partId)) {
+        c.setLineDash([2, 2]);
+        c.strokeStyle = '#000';
+        c.lineWidth = 1;
+        c.strokeRect(Math.round(it.x) - 1.5, Math.round(it.y) - 1.5, Math.round(it.w) + 4, Math.round(it.h) + 4);
+        c.setLineDash([]);
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#000';
+        c.fillRect(it.ax - 3, it.ay - 3, 6, 6);
+        c.strokeRect(it.ax - 3.5, it.ay - 3.5, 7, 7);
+      }
+    }
+    c.restore();
+  }
+
+  /**
+   * What is under the pointer: a label box or an anchor handle.
+   * @param {number} clientX @param {number} clientY
+   * @returns {{kind: 'label'|'anchor', item: LabelItem}|null}
+   */
+  hit(clientX, clientY) {
+    const r = this.viewer.renderer.domElement.getBoundingClientRect();
+    const x = clientX - r.left, y = clientY - r.top;
+    const sel = this.getSelection();
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (sel.has(it.partId) && Math.abs(x - it.ax) <= 6 && Math.abs(y - it.ay) <= 6) return { kind: 'anchor', item: it };
+    }
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (x >= it.x - 2 && x <= it.x + it.w + 2 && y >= it.y - 2 && y <= it.y + it.h + 2) return { kind: 'label', item: it };
+    }
+    return null;
+  }
+}
+
+/** Anchor test with a real vector. */
+function isClippedVec(v, w, p) {
+  const V = v.camera.position.constructor;
+  return v.isClipped(new V(w[0], w[1], w[2]), p);
+}
+
+/** @param {string} f */
+function quoteFont(f) {
+  return /^[\w-]+$/.test(f) ? f + ', sans-serif' : `"${f}", sans-serif`;
+}
+
+/** Leader end at the anchor. */
+function drawEnd(c, kind, ax, ay, fx, fy, lw) {
+  if (kind === 'dot') {
+    c.beginPath();
+    c.arc(ax, ay, Math.max(2, lw * 2), 0, Math.PI * 2);
+    c.fill();
+  } else if (kind === 'arrow') {
+    const ang = Math.atan2(ay - fy, ax - fx);
+    const L = 6 + lw * 3, W = 2.5 + lw * 1.2;
+    c.beginPath();
+    c.moveTo(ax, ay);
+    c.lineTo(ax - L * Math.cos(ang) + W * Math.sin(ang), ay - L * Math.sin(ang) - W * Math.cos(ang));
+    c.lineTo(ax - L * Math.cos(ang) - W * Math.sin(ang), ay - L * Math.sin(ang) + W * Math.cos(ang));
+    c.closePath();
+    c.fill();
+  }
+}

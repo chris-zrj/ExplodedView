@@ -14,12 +14,14 @@ export function shotFileName(model, d, ext = 'png') {
 
 /**
  * Render the scene at scale x the canvas pixel size and return a PNG.
- * We render right before toBlob in the same task, so preserveDrawingBuffer is not necessary.
+ * The 3D image is copied to a 2D canvas right after the render (same task), so
+ * preserveDrawingBuffer is not necessary. Then the callout labels are drawn on top.
  * @param {import('./scene.js').Viewer} viewer
- * @param {CaptureOptions} opt
+ * @param {CaptureOptions & {labels?: boolean}} opt
+ * @param {import('./annotations.js').Annotations|null} [annotations]
  * @returns {Promise<{blob: Blob, width: number, height: number, clamped: boolean}>}
  */
-export function captureCanvas(viewer, opt) {
+export function captureCanvas(viewer, opt, annotations = null) {
   const r = viewer.renderer;
   const canvas = r.domElement;
   const oldRatio = r.getPixelRatio();
@@ -53,12 +55,18 @@ export function captureCanvas(viewer, opt) {
     viewer.render();
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
     if (width !== want.w || height !== want.h) clamped = true;
+    const out = document.createElement('canvas');
+    out.width = width;
+    out.height = height;
+    const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d'));
+    ctx.drawImage(canvas, 0, 0);
+    restore();
+    if (annotations && opt.labels !== false) annotations.draw(ctx, width / Math.max(1, cssW));
     return new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
+      out.toBlob((blob) => {
         if (blob) resolve({ blob, width, height, clamped });
         else reject(new Error('The browser could not make the PNG.'));
       }, 'image/png');
-      restore();
     });
   } catch (e) {
     restore();

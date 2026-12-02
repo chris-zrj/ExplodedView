@@ -1,5 +1,5 @@
 // Session save/load as JSON. Parts match by tree path, then by name.
-import { clone } from './partModel.js';
+import { clone, defaultGlobals } from './partModel.js';
 
 export const SESSION_VERSION = 1;
 
@@ -31,13 +31,15 @@ export function serializeSession(model, view = {}) {
       visible: p.visible,
       group: p.group,
       explodeDir: p.explodeDir,
+      label: clone(p.label),
+      cut: p.cut,
     })),
     camera: view.camera ? clone(view.camera) : null,
     bookmarks: view.bookmarks ? clone(view.bookmarks) : [],
   };
 }
 
-const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir'];
+const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'label', 'cut'];
 
 /**
  * Turn a session object into model changes. Does not change the model.
@@ -56,9 +58,13 @@ export function sessionToChanges(model, json) {
   for (const g of json.groups || []) {
     if (g && g.id) changes.push({ kind: 'groupObj', id: g.id, key: '*', value: g });
   }
+  // Settings: unknown keys are ignored; missing sub-keys (older files) get the defaults.
   const g = json.globals || {};
-  for (const k of ['explode', 'globalOpacity', 'colorMode', 'singleColor']) {
-    if (k in g) changes.push({ kind: 'global', id: '', key: k, value: g[k] });
+  const def = defaultGlobals();
+  for (const k of Object.keys(def)) {
+    if (!(k in g)) continue;
+    const v = def[k] && typeof def[k] === 'object' && !Array.isArray(def[k]) ? { ...def[k], ...g[k] } : g[k];
+    changes.push({ kind: 'global', id: '', key: k, value: v });
   }
 
   // Match: exact tree path first, then the n-th part with the same source name.

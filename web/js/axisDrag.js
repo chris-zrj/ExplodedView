@@ -72,6 +72,7 @@ export class AxisDragController {
    *   onDragEnd: (before: Change[], after: Change[]) => void,
    *   onDragMove?: () => void,
    *   isPickMode: () => boolean,
+   *   overlayDown?: (e: PointerEvent) => boolean,
    * }} o
    */
   constructor(o) {
@@ -88,6 +89,12 @@ export class AxisDragController {
   /** @param {PointerEvent} e */
   _down(e) {
     if (e.button !== 0 || !this.o.getModel()) return;
+    // Labels are on top: they take the pointer first.
+    if (!this.o.isPickMode() && this.o.overlayDown?.(e)) {
+      e.stopImmediatePropagation();
+      this.state = null;
+      return;
+    }
     const hit = this.o.viewer.pick(e.clientX, e.clientY);
     this.state = { id: e.pointerId, x: e.clientX, y: e.clientY, hit, dragging: false };
     if (hit && !e.altKey && !this.o.isPickMode()) {

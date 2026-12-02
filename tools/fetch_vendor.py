@@ -28,6 +28,12 @@ PINS = [
          "613e370f76638fdef83926642bf256dc9615684922de1ce1f63a8583e5d78578"),
         ("package/examples/jsm/controls/OrbitControls.js", "three/addons/controls/OrbitControls.js",
          "e7fca2fe9e7670a828af9b28084669a5909445b7f36f1f26cee9bf8f2961c32c"),
+        ("package/examples/jsm/lines/LineSegments2.js", "three/addons/lines/LineSegments2.js",
+         "fcbc20f576e88343cea12131f49b7003d7ab44ede422fcb694e567456022f7a0"),
+        ("package/examples/jsm/lines/LineSegmentsGeometry.js", "three/addons/lines/LineSegmentsGeometry.js",
+         "471f0a954a0c9c59d3d151392f424142a9164a722802f63b371971378a84a1b1"),
+        ("package/examples/jsm/lines/LineMaterial.js", "three/addons/lines/LineMaterial.js",
+         "5f4ba22891c54d50a51e8bab6c648399e919e6832c0d03060fbe1ec7c771a93f"),
         ("package/LICENSE", "three/LICENSE", None),
     ]),
     ("occt-import-js", "0.0.23", [

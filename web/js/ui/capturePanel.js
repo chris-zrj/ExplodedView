@@ -1,5 +1,6 @@
 // Screenshot options, the thumbnail strip, ZIP download and WebM recording.
 import { h, field, $ } from './dom.js';
+import { colorField } from './colorField.js';
 import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordWebM } from '../screenshot.js';
 
 /** @typedef {import('../main.js').App} App */
@@ -12,21 +13,26 @@ export class CapturePanel {
     /** @type {Shot[]} */ this.shots = [];
     this.scale = /** @type {HTMLSelectElement} */ (h('select', {}, ...[1, 2, 4].map((s) => h('option', { value: s }, s + 'x'))));
     this.transparent = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox' }));
-    this.bg = /** @type {HTMLInputElement} */ (h('input', { type: 'color', value: '#ffffff' }));
+    this.bgValue = '#ffffff';
     this.helpers = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: true }));
-    el.append(field('Scale', this.scale));
-    el.append(field('Background', h('label', { class: 'inline' }, this.transparent, 'Transparent'), this.bg));
-    el.append(field('Overlays', h('label', { class: 'inline', title: 'Axis arrows and leader lines' }, this.helpers, 'Arrows + leaders')));
-    el.append(h('div', { class: 'note' }, 'Labels are in the image when "Labels" is on.'));
-    el.append(h('div', { class: 'btn-row' },
+    this.labels = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: true }));
+    const fs = h('fieldset', {}, h('legend', {}, 'Screenshot'));
+    fs.append(field('Scale', this.scale));
+    fs.append(field('Transparent', h('label', { class: 'inline' }, this.transparent, 'No background')));
+    fs.append(field('Background', colorField(this.bgValue, { commit: (x) => { this.bgValue = x; } })));
+    fs.append(field('Overlays', h('label', { class: 'inline', title: 'Axis arrows and trace lines' }, this.helpers, 'Arrows, traces')));
+    fs.append(field('', h('label', { class: 'inline', title: 'Callout labels (when labels are on)' }, this.labels, 'Labels')));
+    fs.append(h('div', { class: 'btn-row' },
       h('button', { class: 'primary', onclick: () => this.capture() }, 'Capture (P)'),
       h('button', { onclick: () => this.capture('download') }, 'Download PNG'),
       h('button', { onclick: () => this.capture('copy') }, 'Copy')));
+    el.append(fs);
     // Video
     this.secs = /** @type {HTMLSelectElement} */ (h('select', {}, ...[4, 6, 10].map((s) => h('option', { value: s }, s + ' s'))));
-    this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record explode WebM'));
-    el.append(h('div', { class: 'sub-title', style: { marginTop: '10px' } }, 'Video'));
-    el.append(field('Length', this.secs, this.recBtn));
+    this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record explode (WebM)'));
+    const fv = h('fieldset', {}, h('legend', {}, 'Video'));
+    fv.append(field('Length', this.secs, this.recBtn));
+    el.append(fv);
 
     $('btnZip').addEventListener('click', () => this.downloadZip());
     $('btnClearShots').addEventListener('click', () => { this.shots.forEach((s) => URL.revokeObjectURL(s.url)); this.shots = []; this.renderStrip(); });
@@ -39,8 +45,8 @@ export class CapturePanel {
     try {
       const res = await captureCanvas(app.viewer, {
         scale: Number(this.scale.value), transparent: this.transparent.checked,
-        background: this.bg.value, helpers: this.helpers.checked,
-      });
+        background: this.bgValue, helpers: this.helpers.checked, labels: this.labels.checked,
+      }, app.annotations);
       const time = new Date();
       /** @type {Shot} */
       const shot = { ...res, name: shotFileName(app.model.fileName, time), url: URL.createObjectURL(res.blob), camera: app.viewer.getCameraState(), time };
@@ -60,12 +66,12 @@ export class CapturePanel {
     $('thumbs').hidden = this.shots.length === 0;
     list.replaceChildren(...this.shots.map((s, i) => h('div', { class: 'thumb', title: s.name },
       h('img', { src: s.url, alt: s.name }),
-      h('span', { class: 'dim' }, `${s.width}×${s.height}`),
+      h('span', { class: 'dim' }, `${s.width}x${s.height}`),
       h('div', { class: 'tb' },
-        h('button', { title: 'Download', onclick: () => downloadBlob(s.blob, s.name) }, '⬇'),
-        h('button', { title: 'Copy', onclick: () => copyPng(s.blob).then(() => this.app.status('Copied.'), (e) => this.app.status(e.message)) }, '⧉'),
-        h('button', { title: 'Restore this camera view', onclick: () => this.app.viewer.setCameraState(s.camera) }, '👁'),
-        h('button', { title: 'Delete', onclick: () => { URL.revokeObjectURL(s.url); this.shots.splice(i, 1); this.renderStrip(); } }, '✕')))));
+        h('button', { title: 'Download PNG', onclick: () => downloadBlob(s.blob, s.name) }, 'Save'),
+        h('button', { title: 'Copy to clipboard', onclick: () => copyPng(s.blob).then(() => this.app.status('Copied.'), (e) => this.app.status(e.message)) }, 'Copy'),
+        h('button', { title: 'Restore this camera view', onclick: () => this.app.viewer.setCameraState(s.camera) }, 'View'),
+        h('button', { title: 'Delete', onclick: () => { URL.revokeObjectURL(s.url); this.shots.splice(i, 1); this.renderStrip(); } }, 'X')))));
     list.scrollLeft = list.scrollWidth;
   }
 

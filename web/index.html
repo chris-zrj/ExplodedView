@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="classic">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>STEP Explode Viewer</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" href="icon.png">
   <link rel="stylesheet" href="css/app.css">
   <!-- Local module paths. No CDN. -->
   <script type="importmap">
@@ -19,66 +19,71 @@
   <script src="vendor/jszip/jszip.min.js"></script>
 </head>
 <body>
+  <nav id="menubar" role="menubar"></nav>
+
   <header id="toolbar">
-    <div class="brand">STEP Explode</div>
-    <button id="btnOpen" class="primary" title="Open a STEP file">Open file</button>
-    <input id="fileInput" type="file" accept=".step,.stp,.STEP,.STP" hidden>
+    <button id="btnOpen" title="Open a STEP file (Ctrl+O)">Open…</button>
     <span class="sep"></span>
     <button id="btnUndo" title="Undo (Ctrl+Z)" disabled>Undo</button>
     <button id="btnRedo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
-    <span class="sep"></span>
-    <button id="btnResetSel" title="Reset the selected parts">Reset sel.</button>
-    <button id="btnResetAll" title="Reset all parts and the explode value">Reset all</button>
     <span class="sep"></span>
     <button id="btnFit" title="Fit to view (F)">Fit</button>
     <button data-view="front" title="Front view">Front</button>
     <button data-view="top" title="Top view">Top</button>
     <button data-view="right" title="Right view">Right</button>
-    <button data-view="iso" title="Iso view">Iso</button>
+    <button data-view="iso" title="Isometric view">Iso</button>
     <span class="sep"></span>
-    <label class="inline" title="Explode all parts along their axes">Explode
+    <button id="btnResetAll" title="Put all parts back (explode 0)">Reset all</button>
+    <label class="inline tb-explode" title="Explode all parts along their axes">Explode
       <input id="explode" type="range" min="0" max="200" value="0" step="1">
+      <span id="explodeVal" class="num">0%</span>
     </label>
+    <span class="sep"></span>
+    <button id="tbEdges" aria-pressed="false" title="Edges (E)">Edges</button>
+    <button id="tbLabels" aria-pressed="false" title="Labels (L)">Labels</button>
+    <button id="tbSection" aria-pressed="false" title="Section on/off (S)">Section</button>
+    <button id="btnGhost" aria-pressed="false" title="Ghost others (G)">Ghost</button>
     <span class="grow"></span>
-    <button id="btnCapture" class="primary" title="Capture screenshot (P)">Capture</button>
-    <button id="btnTheme" title="Light / dark theme">Theme</button>
-    <button id="btnHelp" title="Help">?</button>
+    <button id="btnCapture" title="Capture screenshot (P)"><b>Capture</b></button>
   </header>
 
   <main id="main">
     <aside id="left" class="panel">
+      <div class="pane-title">Parts</div>
       <div class="panel-head">
-        <input id="treeFilter" type="search" placeholder="Filter parts…">
+        <input id="treeFilter" type="search" placeholder="Filter">
       </div>
       <div class="row-actions">
         <button id="btnShowAll" title="Show all parts (Shift+H)">Show all</button>
         <button id="btnHide" title="Hide selected (H)">Hide</button>
         <button id="btnIsolate" title="Show only the selected parts (I)">Isolate</button>
-        <button id="btnGhost" title="Make all non-selected parts transparent (G)" aria-pressed="false">Ghost others</button>
       </div>
-      <div id="tree" class="tree" tabindex="0"></div>
-      <div class="panel-sub">
-        <div class="sub-title">Groups <button id="btnGroup" class="small" title="Make a group from the selected parts">+ Group from selection</button></div>
-        <div id="groupList"></div>
-      </div>
+      <div id="tree" class="tree sunken" tabindex="0"></div>
+      <div class="pane-title">Groups <button id="btnGroup" class="small" title="Make a group from the selected parts">New from selection</button></div>
+      <div id="groupList" class="group-list"></div>
     </aside>
 
     <section id="viewport">
       <div id="dropHint" class="center-msg">
         <div class="big">Drop a STEP file here</div>
-        <div>or use <b>Open file</b>. The file stays on your computer.</div>
-        <button id="btnSample" class="link">Load the sample assembly</button>
+        <div>or use File &gt; Open. The file stays on this computer.</div>
+        <button id="btnSample">Load the sample assembly</button>
       </div>
       <div id="dropOverlay" hidden><div>Drop the .step / .stp file</div></div>
-      <div id="progress" hidden>
-        <div class="spinner"></div>
-        <div id="progressText">Loading…</div>
-        <div class="bar"><div id="progressBar"></div></div>
+      <div id="progress" class="window" hidden>
+        <div class="title">Loading</div>
+        <div class="body">
+          <div id="progressText">Loading…</div>
+          <div class="bar sunken"><div id="progressBar"></div></div>
+          <div class="right"><span id="progressTime" class="num"></span> <button id="btnCancelLoad">Cancel</button></div>
+        </div>
       </div>
-      <div id="errorBox" hidden>
-        <div class="err-title">Could not load the file</div>
-        <div id="errorText"></div>
-        <button id="btnErrClose">Close</button>
+      <div id="errorBox" class="window" hidden>
+        <div class="title">Error</div>
+        <div class="body">
+          <div id="errorText"></div>
+          <div class="right"><button id="btnErrClose">OK</button></div>
+        </div>
       </div>
       <div id="pickHint" hidden></div>
       <div id="thumbs" hidden>
@@ -91,51 +96,45 @@
     </section>
 
     <aside id="right" class="panel">
-      <details open>
-        <summary>Selected part</summary>
-        <div id="props"></div>
-      </details>
-      <details open>
-        <summary>Display</summary>
-        <div id="display"></div>
-      </details>
-      <details>
-        <summary>Section and camera</summary>
-        <div id="sectionCam"></div>
-      </details>
-      <details>
-        <summary>Screenshot and video</summary>
-        <div id="capture"></div>
-      </details>
-      <details>
-        <summary>Session</summary>
-        <div id="session"></div>
-      </details>
+      <div class="tabs" role="tablist">
+        <button class="tab" data-tab="part" aria-selected="true">Part</button>
+        <button class="tab" data-tab="view">View</button>
+        <button class="tab" data-tab="section">Section</button>
+        <button class="tab" data-tab="labels">Labels</button>
+        <button class="tab" data-tab="output">Output</button>
+      </div>
+      <div class="tab-page" id="tab-part"><div id="props"></div></div>
+      <div class="tab-page" id="tab-view" hidden><div id="display"></div><div id="camera"></div></div>
+      <div class="tab-page" id="tab-section" hidden><div id="sectionPanel"></div></div>
+      <div class="tab-page" id="tab-labels" hidden><div id="labelPanel"></div></div>
+      <div class="tab-page" id="tab-output" hidden><div id="capture"></div><div id="session"></div></div>
     </aside>
   </main>
 
   <footer id="status">
-    <span id="stFile">No file</span>
-    <span id="stUnits"></span>
-    <span id="stParts"></span>
-    <span id="stSel"></span>
-    <span id="stFps"></span>
-    <span class="grow"></span>
-    <span id="stMsg"></span>
+    <span id="stFile" class="pane">No file</span>
+    <span id="stUnits" class="pane"></span>
+    <span id="stParts" class="pane"></span>
+    <span id="stSel" class="pane"></span>
+    <span id="stMsg" class="pane grow"></span>
+    <span id="stFps" class="pane num"></span>
   </footer>
 
-  <dialog id="helpDlg">
-    <h3>STEP Explode Viewer</h3>
-    <ul>
-      <li><b>Open:</b> drop a .step/.stp file or use Open file.</li>
-      <li><b>Move a part:</b> drag it with the left mouse button (or one finger). It moves on its axis only.</li>
-      <li><b>Turn the camera:</b> drag on empty space, or hold <kbd>Alt</kbd> and drag on a part. Right button pans. Wheel zooms.</li>
-      <li><b>Select:</b> click. <kbd>Ctrl</kbd>+click adds/removes. <kbd>Shift</kbd>+click selects a range in the list.</li>
-      <li><kbd>Ctrl+Z</kbd> undo, <kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd> redo, <kbd>P</kbd> capture, <kbd>F</kbd> fit,
-        <kbd>H</kbd> hide, <kbd>Shift+H</kbd> show all, <kbd>I</kbd> isolate, <kbd>G</kbd> ghost others, <kbd>Esc</kbd> clear selection.</li>
-      <li>Double-click a name in the list to rename it.</li>
-    </ul>
-    <form method="dialog"><button>Close</button></form>
+  <dialog id="helpDlg" class="window">
+    <div class="title">Controls</div>
+    <div class="body">
+      <table class="keys">
+        <tr><td>Open</td><td>Drop a .step/.stp file, or File &gt; Open (Ctrl+O)</td></tr>
+        <tr><td>Move a part</td><td>Drag it with the left button (or one finger). It moves on its axis only.</td></tr>
+        <tr><td>Turn camera</td><td>Drag on empty space, or Alt+drag on a part. Right button: pan. Wheel: zoom.</td></tr>
+        <tr><td>Select</td><td>Click. Ctrl+click: add/remove. Shift+click in the list: range.</td></tr>
+        <tr><td>Labels</td><td>Drag a label to move it. Select the part, then drag the small square to move the anchor. Double-click a label to edit the text.</td></tr>
+        <tr><td>Keys</td><td>Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+O open, Ctrl+S save session, P capture, F fit, E edges, L labels, S section,
+          H hide, Shift+H show all, I isolate, G ghost, Ctrl+A select all, Esc clear selection</td></tr>
+        <tr><td>Rename</td><td>Double-click a name in the list.</td></tr>
+      </table>
+      <form method="dialog" class="right"><button>OK</button></form>
+    </div>
   </dialog>
 
   <script type="module" src="js/main.js"></script>

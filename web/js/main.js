@@ -1,6 +1,7 @@
 // App wiring: model + viewer + commands + UI.
-import { buildModel, paletteColor, clone } from './partModel.js';
+import { buildModel, paletteColor, clone, defaultAxis } from './partModel.js';
 import { Viewer } from './scene.js';
+import { Annotations } from './annotations.js';
 import { CommandStack, SetPropsCommand } from './commands.js';
 import { AxisDragController, axisFromFace, axisFromTwoPoints } from './axisDrag.js';
 import { serializeSession, sessionToChanges } from './session.js';
@@ -8,14 +9,19 @@ import { Selection } from './selection.js';
 import { PartTree } from './ui/partTree.js';
 import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
+import { SectionPanel } from './ui/sectionPanel.js';
+import { LabelPanel } from './ui/labelPanel.js';
 import { CapturePanel } from './ui/capturePanel.js';
 import { SessionPanel } from './ui/sessionPanel.js';
 import { GroupList } from './ui/groupList.js';
-import { $ } from './ui/dom.js';
-import { sub } from './geomMath.js';
+import { MenuBar } from './ui/menuBar.js';
+import { $, h } from './ui/dom.js';
+import { sub, quatToMat3 } from './geomMath.js';
 
 /** @typedef {import('./partModel.js').Change} Change */
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
+
+const THEME_BG = { classic: '#e8e8e8', dark: '#2b2b2b' };
 
 export class App {
   constructor() {
@@ -23,9 +29,17 @@ export class App {
     this.viewer = new Viewer($('viewport'));
     this.stack = new CommandStack();
     this.selection = new Selection();
+    this.annotations = new Annotations(this.viewer, () => this.model, () => this.selection.ids);
     /** @type {{kind: 'points'|'face', points: number[][]}|null} */ this.pick = null;
     this._liveEditing = false;
+    this._dragging = false;
     this._loadId = 0;
+    /** @type {{file?: File, url?: string, name: string}|null} */ this.lastSource = null;
+    /** @type {'draft'|'normal'|'fine'} */ this.meshQuality = /** @type {any} */ (readPref('meshQuality')) || 'normal';
+    this.viewBg = readPref('viewBg') || '';
+    const vo = readPref('viewOptions');
+    if (vo) try { Object.assign(this.viewer.options, JSON.parse(vo)); } catch { /* ignore */ }
+    this.viewer._resize();
 
     this.tree = new PartTree($('tree'), this.selection, {
       setVisible: (ids, v) => this.setVisible(ids, v),
@@ -33,7 +47,9 @@ export class App {
       focusPart: (id) => this.viewer.fit([id]),
     });
     this.props = new PropsPanel($('props'), this);
-    this.display = new DisplayPanel($('display'), $('sectionCam'), this);
+    this.display = new DisplayPanel($('display'), $('camera'), this);
+    this.sectionPanel = new SectionPanel($('sectionPanel'), this);
+    this.labelPanel = new LabelPanel($('labelPanel'), this);
     this.capture = new CapturePanel($('capture'), this);
     this.sessionPanel = new SessionPanel($('session'), this);
     this.groupList = new GroupList($('groupList'), this);
@@ -43,9 +59,14 @@ export class App {
       getModel: () => this.model,
       getSelection: () => this.selection.ids,
       isPickMode: () => !!this.pick,
+      overlayDown: (e) => this._labelDown(e),
       onClick: (hit, e) => this._click3d(hit, e),
-      onDragStart: (id) => { if (!this.selection.has(id)) this.selection.set([id], id); },
-      onDragEnd: (before, after) => { if (this.model) this.stack.push(new SetPropsCommand(this.model, 'Move', after, before)); },
+      onDragStart: (id) => { this._dragging = true; if (!this.selection.has(id)) this.selection.set([id], id); },
+      onDragEnd: (before, after) => {
+        this._dragging = false;
+        if (this.model) this.stack.push(new SetPropsCommand(this.model, 'Move', after, before));
+        this._schedulePanels();
+      },
     });
 
     this.selection.addEventListener('change', () => {
@@ -63,18 +84,27 @@ export class App {
       $('btnRedo').title = 'Redo' + (r ? ': ' + r.label : '') + ' (Ctrl+Shift+Z)';
     });
 
+    this._buildMenus();
+    this._wireTabs();
     this._wireToolbar();
     this._wireDrop();
     this._wireKeys();
+    this._wireLabelEditing();
     this._startHeartbeat();
-    this._applyTheme(readPref('theme') || 'dark');
-    this.props.render();
-    this.groupList.render();
+    this.applyTheme(readPref('theme') || 'classic');
+    this._renderPanels();
     this.display.renderBookmarks();
-    setInterval(() => { $('stFps').textContent = this.viewer.fps ? this.viewer.fps + ' FPS' : ''; }, 500);
+    this._syncToolbar();
+    setInterval(() => { $('stFps').textContent = this.viewer.fps ? this.viewer.fps + ' fps' : ''; }, 500);
   }
 
   // ------------------------------------------------------------ loading
+
+  /** Ask before a new file replaces a model with edits. */
+  _confirmReplace(action = 'Replace') {
+    if (!this.model || !this.stack.canUndo) return true;
+    return confirm(`${action} "${this.model.fileName}"?\n\nYour changes will be lost. (Output > Save session keeps them.)`);
+  }
 
   /** @param {File} file */
   async loadFile(file) {
@@ -82,6 +112,8 @@ export class App {
       this._showError(`"${file.name}" is not a .step or .stp file.`);
       return;
     }
+    if (!this._confirmReplace()) return;
+    this.lastSource = { file, name: file.name };
     this._progress(true, 'Reading file…', 3);
     let buf;
     try {
@@ -95,20 +127,47 @@ export class App {
   }
 
   async loadSample() {
+    if (!this._confirmReplace()) return;
+    this.lastSource = { url: 'samples/sample_assembly.step', name: 'sample_assembly.step' };
     this._progress(true, 'Reading sample…', 3);
     try {
-      const r = await fetch('samples/sample_assembly.step');
+      const r = await fetch(this.lastSource.url);
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      this._loadBuffer(await r.arrayBuffer(), 'sample_assembly.step');
+      this._loadBuffer(await r.arrayBuffer(), this.lastSource.name);
     } catch (e) {
       this._progress(false);
       this._showError('Sample not found: ' + /** @type {any} */ (e).message);
     }
   }
 
-  /** Parse in the worker. The page stays responsive. @param {ArrayBuffer} buf @param {string} name */
-  _loadBuffer(buf, name) {
+  canReload() { return !!this.lastSource; }
+
+  /** Read the same file again (for example with a new mesh quality). The edits stay. */
+  async reload() {
+    const src = this.lastSource;
+    if (!src) return;
+    const keep = this.model ? { session: this.saveSession(), stack: true } : null;
+    this._progress(true, 'Reading file…', 3);
+    try {
+      const buf = src.file ? await src.file.arrayBuffer() : await (await fetch(/** @type {string} */ (src.url))).arrayBuffer();
+      this._loadBuffer(buf, src.name, keep ? keep.session : null);
+    } catch (e) {
+      this._progress(false);
+      this._showError('Could not read the file again: ' + /** @type {any} */ (e).message);
+    }
+  }
+
+  /** @param {'draft'|'normal'|'fine'} q */
+  setMeshQuality(q) {
+    this.meshQuality = q;
+    writePref('meshQuality', q);
+    this.status(`Mesh quality: ${q}. ` + (this.model ? 'Use Reload to apply it to this model.' : 'It applies to the next file.'));
+  }
+
+  /** Parse in the worker. The page stays responsive. @param {ArrayBuffer} buf @param {string} name @param {any} [session] */
+  _loadBuffer(buf, name, session = null) {
     const id = ++this._loadId;
+    this._pendingSession = session;
     if (!this.worker) {
       this.worker = new Worker('js/stepLoader.worker.js'); // classic worker (importScripts)
       this.worker.addEventListener('error', (e) => {
@@ -122,7 +181,16 @@ export class App {
     const sizeMb = (buf.byteLength / 1048576).toFixed(1);
     this._loadStart = performance.now();
     this._progress(true, `Sending ${name} (${sizeMb} MB)…`, 6);
-    this.worker.postMessage({ id, buffer: buf, fileName: name }, [buf]);
+    this.worker.postMessage({ id, buffer: buf, fileName: name, quality: this.meshQuality }, [buf]);
+  }
+
+  /** Stop the running load. The old model stays. */
+  cancelLoad() {
+    this._loadId++;
+    this.worker?.terminate(); // the next load starts a new worker
+    this.worker = null;
+    this._progress(false);
+    this.status('Loading cancelled.');
   }
 
   /** @param {any} msg */
@@ -134,10 +202,20 @@ export class App {
       this._progress(true, 'Building scene…', 92);
       // Let the progress box paint, then build.
       setTimeout(() => {
+        if (msg.id !== this._loadId) return;
         try {
+          const keep = this._pendingSession;
           this._setModel(buildModel(msg, { fileName: msg.fileName, units: msg.units }));
+          if (keep && this.model) {
+            const r = sessionToChanges(this.model, keep);
+            this.model.apply(r.changes);
+            if (r.camera) this.viewer.setCameraState(r.camera);
+            this.display.bookmarks = r.bookmarks;
+            this.display.renderBookmarks();
+          }
           const secs = ((performance.now() - this._loadStart) / 1000).toFixed(1);
-          this.status(`Loaded ${msg.fileName} in ${secs} s.`);
+          const tris = this.model ? this.model.geometries.reduce((s, g) => s + g.triangles.length / 3 * g.users, 0) : 0;
+          this.status(`Loaded ${msg.fileName} in ${secs} s (${(tris / 1000).toFixed(0)}k triangles, ${this.meshQuality} mesh).`);
         } catch (e) {
           console.error(e);
           this._showError('Could not build the model: ' + /** @type {any} */ (e).message);
@@ -148,28 +226,39 @@ export class App {
     }
   }
 
-  /** @param {AssemblyModel} model */
+  /** @param {AssemblyModel|null} model */
   _setModel(model) {
     this._cancelPick();
     this.model = model;
     this.stack.clear();
     this.selection.ids.clear();
     this.selection.primary = null;
-    model.addEventListener('change', (e) => this._modelChanged(/** @type {CustomEvent} */ (e).detail.changes));
-    this.viewer.setModel(model); // disposes the old geometry and materials
+    if (model) {
+      model.addEventListener('change', (e) => this._modelChanged(/** @type {CustomEvent} */ (e).detail.changes));
+      this.viewer.setModel(model); // disposes the old geometry and materials
+    } else {
+      this.viewer.clear();
+    }
     this.tree.setModel(model);
     this.tree.filter($('treeFilter').value);
     this.display.bookmarks = [];
     this.display.renderBookmarks();
-    this.display.sync();
-    this.viewer.setSection({}); // place the plane for the new bounds
-    $('dropHint').hidden = true;
-    $('explode').value = '0';
-    $('stFile').textContent = model.fileName;
-    $('stUnits').textContent = 'Units: ' + model.units;
-    $('stParts').textContent = `${model.parts.length} parts, ${model.geometries.length} unique shapes`;
+    $('dropHint').hidden = !!model;
+    $('stFile').textContent = model ? model.fileName : 'No file';
+    $('stUnits').textContent = model ? 'Units: ' + model.units : '';
+    $('stParts').textContent = model ? `${model.parts.length} parts, ${model.geometries.length} shapes` : '';
     this.selection.set([]);
-    this.groupList.render();
+    this._renderPanels();
+    this._syncToolbar();
+  }
+
+  /** File > Close: back to the empty window. */
+  closeModel() {
+    if (!this.model) return;
+    if (!this._confirmReplace('Close')) return;
+    this._setModel(null);
+    this.lastSource = null;
+    this.status('Model closed.');
   }
 
   /** @param {Change[]} changes */
@@ -179,14 +268,14 @@ export class App {
       this.viewer.updateAll();
       this.tree.refreshAll();
       this.groupList.render();
-      this.display.sync();
-      $('explode').value = String(Math.round((this.model?.globals.explode || 0) * 100));
     } else {
       const ids = new Set(changes.map((c) => c.id));
       this.viewer.updateParts(ids);
       this.tree.refreshRows(ids);
     }
-    if (!this._liveEditing) this._schedulePanels();
+    this._syncToolbar();
+    if (this._dragging) this.props.syncOffset(); // fast path: no panel rebuild during a drag
+    else if (!this._liveEditing) this._schedulePanels();
   }
 
   _schedulePanels() {
@@ -194,11 +283,21 @@ export class App {
     this._panelsPending = true;
     requestAnimationFrame(() => {
       this._panelsPending = false;
-      // Do not rebuild the panel while the user types in it.
-      const a = document.activeElement;
-      if (a && $('props').contains(a) && a.tagName === 'INPUT' && /** @type {HTMLInputElement} */ (a).type !== 'range') return;
-      this.props.render();
+      this._renderPanels();
     });
+  }
+
+  /** Rebuild the visible tab. Not while the user types in it. */
+  _renderPanels() {
+    const tab = this.tab || 'part';
+    const el = $('tab-' + tab);
+    const a = /** @type {HTMLElement} */ (document.activeElement);
+    if (a && el.contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|search/.test(/** @type {HTMLInputElement} */ (a).type)))) return;
+    if (tab === 'part') this.props.render();
+    else if (tab === 'view') this.display.render();
+    else if (tab === 'section') this.sectionPanel.render();
+    else if (tab === 'labels') this.labelPanel.render();
+    this.groupList.render();
   }
 
   // ------------------------------------------------------------ editing helpers
@@ -210,26 +309,59 @@ export class App {
   }
 
   /**
-   * Live control: preview on 'input', one command on 'change'.
-   * @param {HTMLInputElement} input @param {string} label @param {() => Change[]} make
+   * Live edit: preview many times, then commit one command.
+   * @param {string} label
    */
-  live(input, label, make) {
+  liveEdit(label) {
     /** @type {Change[]|null} */ let before = null;
-    const begin = () => {
-      if (!this.model) return false;
-      if (!before) { before = make().map((c) => ({ ...c, value: this.model?.read(c) })); this._liveEditing = true; }
-      return true;
+    return {
+      /** @param {Change[]} changes */
+      preview: (changes) => {
+        if (!this.model) return;
+        if (!before) { before = changes.map((c) => ({ ...c, value: this.model?.read(c) })); this._liveEditing = true; }
+        this.model.apply(changes);
+      },
+      /** @param {Change[]} changes */
+      commit: (changes) => {
+        if (!this.model) return;
+        if (!before) before = changes.map((c) => ({ ...c, value: this.model?.read(c) }));
+        this.model.apply(changes);
+        this.stack.push(new SetPropsCommand(this.model, label, changes, before));
+        before = null;
+        this._liveEditing = false;
+        this._schedulePanels();
+      },
     };
-    input.addEventListener('input', () => { if (begin()) this.model?.apply(make()); });
-    input.addEventListener('change', () => {
-      if (!begin() || !this.model) return;
-      const after = make();
-      this.model.apply(after);
-      this.stack.push(new SetPropsCommand(this.model, label, after, before));
-      before = null;
-      this._liveEditing = false;
-      this._schedulePanels();
-    });
+  }
+
+  /** Slider/picker: preview on 'input', one command on 'change'. @param {HTMLInputElement} input @param {string} label @param {() => Change[]} make */
+  live(input, label, make) {
+    const le = this.liveEdit(label);
+    input.addEventListener('input', () => le.preview(make()));
+    input.addEventListener('change', () => le.commit(make()));
+  }
+
+  /** Change part of a settings object (labels, section, traces). @param {string} label @param {string} key @param {object} patch */
+  setGlobal(label, key, patch) {
+    if (!this.model) return;
+    this.change(label, [{ kind: 'global', id: '', key, value: { ...clone(this.model.globals[key]), ...patch } }]);
+  }
+
+  /** View options (edges, quality) are not undoable; they are kept for the next start. */
+  setViewOption(o) {
+    this.viewer.setOptions(o);
+    const keep = (({ edges, tangentEdges, edgeWidth, edgeColor, helpers, supersample }) => ({ edges, tangentEdges, edgeWidth, edgeColor, helpers, supersample }))(this.viewer.options);
+    writePref('viewOptions', JSON.stringify(keep));
+    this._syncToolbar();
+    this._schedulePanels();
+  }
+
+  /** @param {string} css '' = theme default */
+  setViewBackground(css) {
+    this.viewBg = css;
+    writePref('viewBg', css);
+    this.viewer.setBackground(css || THEME_BG[document.documentElement.dataset.theme || 'classic']);
+    this._schedulePanels();
   }
 
   /** Unique moving units (parts or groups) of the selection. */
@@ -267,13 +399,63 @@ export class App {
     if (m) this.change('Reset all', m.resetAllChanges());
   }
 
+  /** All edits back to the state after loading (one undo step). */
+  resetSession() {
+    const m = this.model;
+    if (!m) return;
+    this.change('Reset session', m.resetSessionChanges());
+    this.status('Session reset. Undo (Ctrl+Z) brings the edits back.');
+  }
+
   resetColors() {
     const m = this.model;
     if (!m) return;
     this.change('Reset colors', [
       ...m.parts.map((p) => /** @type {Change} */ ({ kind: 'part', id: p.id, key: 'color', value: null })),
+      ...[...m.groups.keys()].map((g) => /** @type {Change} */ ({ kind: 'group', id: g, key: 'paint', value: false })),
       { kind: 'global', id: '', key: 'colorMode', value: 'step' },
     ]);
+  }
+
+  /** Show or hide labels of parts. @param {string[]} ids @param {boolean} on */
+  markLabels(ids, on) {
+    const m = this.model;
+    if (!m) return;
+    /** @type {Change[]} */
+    const ch = ids.map((id) => {
+      const p = /** @type {any} */ (m.partById.get(id));
+      return { kind: 'part', id, key: 'label', value: { ...p.label, show: on } };
+    });
+    if (on && m.globals.labels.mode === 'off') ch.push({ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'marked' } });
+    this.change(on ? 'Show labels' : 'Hide labels', ch);
+  }
+
+  /** @param {string[]} ids @param {boolean} value @param {string[]|null} [onlyThese] if given: these true, the others false */
+  setCut(ids, value, onlyThese = null) {
+    const set = onlyThese ? new Set(onlyThese) : null;
+    this.change('Section parts', ids.map((id) => ({ kind: 'part', id, key: 'cut', value: set ? set.has(id) : value })));
+  }
+
+  /** Section on/off (S): remembers which planes were on. */
+  toggleSection() {
+    const m = this.model;
+    if (!m) return;
+    const s = m.globals.section;
+    if (s.planes.some((p) => p.on)) {
+      this._lastPlanes = s.planes.map((p) => p.on);
+      this.setGlobal('Section off', 'section', { planes: s.planes.map((p) => ({ ...p, on: false })) });
+    } else {
+      const on = this._lastPlanes || [false, false, true];
+      this.setGlobal('Section on', 'section', { planes: s.planes.map((p, i) => ({ ...p, on: on[i] })) });
+    }
+  }
+
+  toggleLabels() {
+    const m = this.model;
+    if (!m) return;
+    const mode = m.globals.labels.mode;
+    if (mode !== 'off') this._lastLabelMode = mode;
+    this.setGlobal('Labels', 'labels', { mode: mode === 'off' ? (this._lastLabelMode || 'all') : 'off' });
   }
 
   createGroup() {
@@ -284,8 +466,8 @@ export class App {
     const first = m.partById.get(this.selection.primary || ids[0]);
     const n = m.groups.size + 1;
     const group = {
-      id, name: 'Group ' + n, color: paletteColor(n * 5 + 2),
-      axis: first ? clone(m.unitOf(first).axis) : { mode: 'auto', dir: [0, 0, 1], origin: null, flip: false },
+      id, name: 'Group ' + n, color: paletteColor(n * 5 + 2), paint: false,
+      axis: first ? clone(m.unitOf(first).axis) : defaultAxis(),
       offset: 0, explodeDir: 'auto',
     };
     // A group axis 'auto' uses the first member's PCA axis.
@@ -344,7 +526,7 @@ export class App {
   startPick(kind) {
     if (!this.selection.ids.size) { this.status('Select a part first.'); return; }
     this.pick = { kind, points: [] };
-    this._pickHint(kind === 'points' ? 'Click the first point (Esc to cancel)' : 'Click a flat or round face (Esc to cancel)');
+    this._pickHint(kind === 'points' ? 'Click the first point (Esc: cancel)' : 'Click a flat or round face (Esc: cancel)');
   }
 
   _cancelPick() { this.pick = null; $('pickHint').hidden = true; }
@@ -360,7 +542,7 @@ export class App {
     if (!part) return;
     let dir = null;
     if (this.pick.kind === 'points') {
-      // Use rest positions so the axis does not depend on current moves.
+      // Rest positions: the axis does not depend on current moves.
       const p = sub(hit.point.toArray(), m.displacement(part));
       this.pick.points.push(p);
       if (this.pick.points.length < 2) { this._pickHint('Click the second point'); return; }
@@ -368,6 +550,7 @@ export class App {
       if (!ax) { this.status('The two points are the same. Try again.'); this.pick.points = []; return; }
       dir = ax.dir;
     } else {
+      if (hit.faceIndex < 0) { this.status('Click a face of a part (not a section cap).'); return; }
       const r = axisFromFace(m.geometries[part.geometry], part.quat, hit.faceIndex);
       if (!r || r.kind === 'other') { this.status('Face is not flat or round. Pick another face.'); return; }
       dir = r.dir;
@@ -381,28 +564,221 @@ export class App {
     })));
   }
 
+  // ------------------------------------------------------------ labels in the 3D view
+
+  /** Pointer down on a label or anchor handle. Returns true if a label took the pointer. @param {PointerEvent} e */
+  _labelDown(e) {
+    const m = this.model;
+    if (!m) return false;
+    const hit = this.annotations.hit(e.clientX, e.clientY);
+    if (!hit) return false;
+    const id = hit.item.partId;
+    const p = m.partById.get(id);
+    if (!p) return false;
+    const it = hit.item;
+    const start = clone(p.label);
+    const el = this.viewer.renderer.domElement;
+    el.setPointerCapture(e.pointerId);
+    let moved = false;
+    // Pressing on a label selects its part (Ctrl: add/remove on release).
+    if (!(e.ctrlKey || e.metaKey) && !this.selection.has(id)) this.selection.set([id], id);
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      moved = true;
+      if (hit.kind === 'label') {
+        m.apply([{ kind: 'part', id, key: 'label', value: { ...start, dx: it.dx + dx, dy: it.dy + dy } }]);
+      } else {
+        const pt = this.viewer.pickOnPart(id, ev.clientX, ev.clientY);
+        if (!pt) return;
+        // World point -> part-local point (rest position, no rotation).
+        const disp = m.displacement(p);
+        const w = [pt.x - p.pos[0] - disp[0], pt.y - p.pos[1] - disp[1], pt.z - p.pos[2] - disp[2]];
+        const R = quatToMat3(p.quat);
+        const local = [0, 1, 2].map((k) => R[0][k] * w[0] + R[1][k] * w[1] + R[2][k] * w[2]);
+        // Keep the label box where it is on the screen.
+        const a2 = this.viewer.project([pt.x, pt.y, pt.z]);
+        m.apply([{ kind: 'part', id, key: 'label', value: { ...start, anchor: local, dx: it.dx - (a2.x - it.ax), dy: it.dy - (a2.y - it.ay) } }]);
+      }
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      if (moved) {
+        const now = /** @type {any} */ (m.partById.get(id)).label;
+        if (ev.type === 'pointercancel') { m.apply([{ kind: 'part', id, key: 'label', value: start }]); return; }
+        this.stack.push(new SetPropsCommand(m, hit.kind === 'label' ? 'Move label' : 'Move label anchor',
+          [{ kind: 'part', id, key: 'label', value: clone(now) }], [{ kind: 'part', id, key: 'label', value: start }]));
+      } else if (ev.ctrlKey || ev.metaKey) this.selection.toggle(id);
+      else this.selection.set([id], id);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return true;
+  }
+
+  _wireLabelEditing() {
+    const el = this.viewer.renderer.domElement;
+    // Cursor: move over labels, crosshair over anchor handles.
+    el.addEventListener('pointermove', (e) => {
+      if (e.buttons) return;
+      const hit = this.model && this.annotations.items.length ? this.annotations.hit(e.clientX, e.clientY) : null;
+      el.style.cursor = hit ? (hit.kind === 'label' ? 'move' : 'crosshair') : '';
+    });
+    // Double-click: edit the text in place.
+    el.addEventListener('dblclick', (e) => {
+      const hit = this.annotations.hit(e.clientX, e.clientY);
+      const m = this.model;
+      if (!hit || hit.kind !== 'label' || !m) return;
+      const p = /** @type {any} */ (m.partById.get(hit.item.partId));
+      const r = el.getBoundingClientRect(), vr = $('viewport').getBoundingClientRect();
+      const ta = /** @type {HTMLTextAreaElement} */ (h('textarea', { class: 'label-edit', rows: Math.max(1, hit.item.lines.length) }));
+      ta.value = p.label.text ?? p.name;
+      Object.assign(ta.style, { left: (r.left - vr.left + hit.item.x) + 'px', top: (r.top - vr.top + hit.item.y) + 'px', width: Math.max(140, hit.item.w + 30) + 'px' });
+      $('viewport').append(ta);
+      ta.focus();
+      ta.select();
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        ta.remove();
+        const v = ta.value.replace(/\s+$/, '');
+        if (ok) this.change('Label text', [{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, text: v && v !== p.name ? v : null } }]);
+      };
+      ta.addEventListener('keydown', (ev) => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finish(true); }
+        if (ev.key === 'Escape') finish(false);
+      });
+      ta.addEventListener('blur', () => finish(true));
+    });
+  }
+
   // ------------------------------------------------------------ UI wiring
 
+  _buildMenus() {
+    const has = () => !!this.model;
+    const sel = () => !!this.model && this.selection.ids.size > 0;
+    const vo = this.viewer.options;
+    const lm = (mode) => ({ label: 'Labels: ' + { off: 'off', all: 'all parts', marked: 'marked parts' }[mode], enabled: has,
+      checked: () => !!this.model && this.model.globals.labels.mode === mode, action: () => this.setGlobal('Labels', 'labels', { mode }) });
+    const plane = (i, n) => ({ label: `Plane ${n}`, enabled: has, checked: () => !!this.model && this.model.globals.section.planes[i].on,
+      action: () => { const ps = clone(/** @type {any} */ (this.model).globals.section.planes); ps[i].on = !ps[i].on; this.setGlobal(`Section ${n}`, 'section', { planes: ps }); } });
+    const q = (val, t) => ({ label: 'Mesh: ' + t, checked: () => this.meshQuality === val, action: () => this.setMeshQuality(/** @type {any} */ (val)) });
+    new MenuBar($('menubar'), [
+      { title: 'File', items: [
+        { label: 'Open STEP…', key: 'Ctrl+O', action: () => $('fileInput').click() },
+        { label: 'Load sample assembly', action: () => this.loadSample() },
+        { label: 'Reload file', enabled: () => this.canReload(), action: () => this.reload() },
+        q('draft', 'draft (fast)'), q('normal', 'normal'), q('fine', 'fine (smooth fillets)'),
+        { label: 'Close model', enabled: has, action: () => this.closeModel() },
+        '-',
+        { label: 'Save session…', key: 'Ctrl+S', enabled: has, action: () => this.sessionPanel.save() },
+        { label: 'Load session…', enabled: has, action: () => this.sessionPanel.input.click() },
+        { label: 'Reset session (undo all edits)', enabled: has, action: () => this.resetSession() },
+        '-',
+        { label: 'Capture screenshot', key: 'P', enabled: has, action: () => this.capture.capture() },
+        { label: 'Download all screenshots (ZIP)', enabled: () => this.capture.shots.length > 0, action: () => this.capture.downloadZip() },
+        { label: 'Record explode video', enabled: has, action: () => this.capture.record() },
+        '-',
+        { label: 'Exit', action: () => this.quit() },
+      ] },
+      { title: 'Edit', items: [
+        { label: 'Undo', key: 'Ctrl+Z', enabled: () => this.stack.canUndo, action: () => this.stack.undo() },
+        { label: 'Redo', key: 'Ctrl+Y', enabled: () => this.stack.canRedo, action: () => this.stack.redo() },
+        '-',
+        { label: 'Select all', key: 'Ctrl+A', enabled: has, action: () => this.model && this.selection.set(this.model.parts.map((p) => p.id)) },
+        { label: 'Select none', key: 'Esc', enabled: sel, action: () => this.selection.clear() },
+        { label: 'Invert selection', enabled: has, action: () => this.model && this.selection.set(this.model.parts.filter((p) => !this.selection.has(p.id)).map((p) => p.id)) },
+        '-',
+        { label: 'Hide selected', key: 'H', enabled: sel, action: () => this.setVisible([...this.selection.ids], false) },
+        { label: 'Show all', key: 'Shift+H', enabled: has, action: () => this.showAll() },
+        { label: 'Isolate selected', key: 'I', enabled: sel, action: () => this.isolate() },
+        { label: 'Group selected', enabled: sel, action: () => this.createGroup() },
+        '-',
+        { label: 'Reset selected positions', enabled: sel, action: () => this.resetSelected() },
+        { label: 'Reset all positions', enabled: has, action: () => this.resetAll() },
+        { label: 'Reset all colors', enabled: has, action: () => this.resetColors() },
+      ] },
+      { title: 'View', items: [
+        { label: 'Fit', key: 'F', enabled: has, action: () => $('btnFit').click() },
+        ...['Front', 'Back', 'Left', 'Right', 'Top', 'Bottom', 'Iso'].map((v) => ({ label: v + ' view', enabled: has, action: () => this.viewer.setView(/** @type {any} */ (v.toLowerCase())) })),
+        '-',
+        { label: 'Edges', key: 'E', checked: () => vo.edges, action: () => this.setViewOption({ edges: !vo.edges }) },
+        { label: 'Tangent edges', checked: () => vo.tangentEdges, action: () => this.setViewOption({ tangentEdges: !vo.tangentEdges }) },
+        { label: 'Axis arrows', checked: () => vo.helpers, action: () => this.setViewOption({ helpers: !vo.helpers }) },
+        { label: 'Trace lines', enabled: has, checked: () => !!this.model && this.model.globals.traces.show,
+          action: () => this.setGlobal('Traces', 'traces', { show: !this.model?.globals.traces.show }) },
+        { label: 'Ghost others', key: 'G', checked: () => this.viewer.ghost, action: () => this._toggleGhost() },
+        lm('off'), lm('all'), lm('marked'),
+        '-',
+        { label: 'Supersample (smoother)', checked: () => vo.supersample, action: () => this.setViewOption({ supersample: !vo.supersample }) },
+        { label: 'Theme: classic', checked: () => document.documentElement.dataset.theme === 'classic', action: () => this.applyTheme('classic') },
+        { label: 'Theme: dark', checked: () => document.documentElement.dataset.theme === 'dark', action: () => this.applyTheme('dark') },
+      ] },
+      { title: 'Section', items: [
+        { label: 'Section on/off', key: 'S', enabled: has, checked: () => !!this.model && this.model.globals.section.planes.some((p) => p.on), action: () => this.toggleSection() },
+        plane(0, 'X'), plane(1, 'Y'), plane(2, 'Z'),
+        '-',
+        { label: 'Mode: slice', enabled: has, checked: () => this.model?.globals.section.mode === 'slice', action: () => this.setGlobal('Section mode', 'section', { mode: 'slice' }) },
+        { label: 'Mode: cutaway (corner)', enabled: has, checked: () => this.model?.globals.section.mode === 'cutaway', action: () => this.setGlobal('Section mode', 'section', { mode: 'cutaway' }) },
+        { label: 'Solid caps', enabled: has, checked: () => !!this.model?.globals.section.caps, action: () => this.setGlobal('Section caps', 'section', { caps: !this.model?.globals.section.caps }) },
+        '-',
+        { label: 'Cut selected parts only', enabled: sel, action: () => this.model && this.setCut(this.model.parts.map((p) => p.id), false, [...this.selection.ids]) },
+        { label: 'Cut all parts', enabled: has, action: () => this.model && this.setCut(this.model.parts.map((p) => p.id), true) },
+        { label: 'Section settings…', action: () => this.showTab('section') },
+      ] },
+      { title: 'Help', items: [
+        { label: 'Controls…', action: () => $('helpDlg').showModal() },
+        { label: 'Unit tests', action: () => window.open('tests.html', '_blank') },
+      ] },
+    ]);
+  }
+
+  _wireTabs() {
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => this.showTab(/** @type {any} */ (t).dataset.tab)));
+    this.showTab(readPref('tab') || 'part');
+  }
+
+  /** @param {string} tab */
+  showTab(tab) {
+    this.tab = tab;
+    writePref('tab', tab);
+    document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(/** @type {any} */ (t).dataset.tab === tab)));
+    document.querySelectorAll('.tab-page').forEach((p) => { /** @type {HTMLElement} */ (p).hidden = p.id !== 'tab-' + tab; });
+    this._renderPanels();
+  }
+
   _wireToolbar() {
-    const fileInput = $('fileInput');
+    const fileInput = h('input', { id: 'fileInput', type: 'file', accept: '.step,.stp,.STEP,.STP', hidden: true });
+    document.body.append(fileInput);
     $('btnOpen').addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => {
-      const f = fileInput.files && fileInput.files[0];
-      fileInput.value = '';
+      const f = /** @type {HTMLInputElement} */ (fileInput).files?.[0];
+      /** @type {HTMLInputElement} */ (fileInput).value = '';
       if (f) this.loadFile(f);
     });
     $('btnSample').addEventListener('click', () => this.loadSample());
     $('btnUndo').addEventListener('click', () => this.stack.undo());
     $('btnRedo').addEventListener('click', () => this.stack.redo());
-    $('btnResetSel').addEventListener('click', () => this.resetSelected());
     $('btnResetAll').addEventListener('click', () => this.resetAll());
     $('btnFit').addEventListener('click', () => this.viewer.fit(this.selection.ids.size ? [...this.selection.ids] : null));
     document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => this.viewer.setView(/** @type {any} */ (b).dataset.view)));
-    this.live($('explode'), 'Explode', () => [{ kind: 'global', id: '', key: 'explode', value: Number($('explode').value) / 100 }]);
+    this.live($('explode'), 'Explode', () => {
+      $('explodeVal').textContent = $('explode').value + '%';
+      return [{ kind: 'global', id: '', key: 'explode', value: Number($('explode').value) / 100 }];
+    });
     $('btnCapture').addEventListener('click', () => this.capture.capture());
-    $('btnTheme').addEventListener('click', () => this._applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
-    $('btnHelp').addEventListener('click', () => $('helpDlg').showModal());
+    $('tbEdges').addEventListener('click', () => this.setViewOption({ edges: !this.viewer.options.edges }));
+    $('tbLabels').addEventListener('click', () => this.toggleLabels());
+    $('tbSection').addEventListener('click', () => this.toggleSection());
     $('btnErrClose').addEventListener('click', () => { $('errorBox').hidden = true; });
+    $('btnCancelLoad').addEventListener('click', () => this.cancelLoad());
     $('btnShowAll').addEventListener('click', () => this.showAll());
     $('btnHide').addEventListener('click', () => this.setVisible([...this.selection.ids], false));
     $('btnIsolate').addEventListener('click', () => this.isolate());
@@ -411,10 +787,19 @@ export class App {
     $('treeFilter').addEventListener('input', () => this.tree.filter($('treeFilter').value));
   }
 
+  _syncToolbar() {
+    const m = this.model;
+    $('explode').value = String(Math.round((m?.globals.explode || 0) * 100));
+    $('explodeVal').textContent = $('explode').value + '%';
+    $('tbEdges').setAttribute('aria-pressed', String(this.viewer.options.edges));
+    $('tbLabels').setAttribute('aria-pressed', String(!!m && m.globals.labels.mode !== 'off'));
+    $('tbSection').setAttribute('aria-pressed', String(!!m && m.globals.section.planes.some((p) => p.on)));
+    $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
+  }
+
   _toggleGhost() {
-    const on = !this.viewer.ghost;
-    this.viewer.setGhost(on);
-    $('btnGhost').setAttribute('aria-pressed', String(on));
+    this.viewer.setGhost(!this.viewer.ghost);
+    this._syncToolbar();
   }
 
   _wireDrop() {
@@ -429,14 +814,16 @@ export class App {
       depth = 0;
       ov.hidden = true;
       const f = e.dataTransfer?.files?.[0];
-      if (f) this.loadFile(f);
+      if (!f) return;
+      if (/\.json$/i.test(f.name)) f.text().then((t) => this.loadSession(JSON.parse(t))).catch((err) => this.status('Session not loaded: ' + err.message));
+      else this.loadFile(f);
     });
   }
 
   _wireKeys() {
     window.addEventListener('keydown', (e) => {
       const t = /** @type {HTMLElement} */ (e.target);
-      const typing = t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'color', 'button'].includes(/** @type {HTMLInputElement} */ (t).type)
+      const typing = t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'color', 'button', 'radio'].includes(/** @type {HTMLInputElement} */ (t).type)
         || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
       if (typing) return;
       const ctrl = e.ctrlKey || e.metaKey;
@@ -444,9 +831,14 @@ export class App {
       if (ctrl && k === 'z' && !e.shiftKey) { this.stack.undo(); e.preventDefault(); }
       else if (ctrl && ((k === 'z' && e.shiftKey) || k === 'y')) { this.stack.redo(); e.preventDefault(); }
       else if (ctrl && k === 'a') { if (this.model) this.selection.set(this.model.parts.map((p) => p.id)); e.preventDefault(); }
+      else if (ctrl && k === 'o') { $('fileInput').click(); e.preventDefault(); }
+      else if (ctrl && k === 's') { if (this.model) this.sessionPanel.save(); e.preventDefault(); }
       else if (ctrl || e.altKey) return;
       else if (k === 'p') this.capture.capture();
       else if (k === 'f') $('btnFit').click();
+      else if (k === 'e') this.setViewOption({ edges: !this.viewer.options.edges });
+      else if (k === 'l') this.toggleLabels();
+      else if (k === 's') this.toggleSection();
       else if (k === 'h' && e.shiftKey) this.showAll();
       else if (k === 'h') this.setVisible([...this.selection.ids], false);
       else if (k === 'i') this.isolate();
@@ -461,21 +853,35 @@ export class App {
     window.addEventListener('pagehide', () => navigator.sendBeacon?.('/api/bye'));
   }
 
+  /** File > Exit: stop the server and close the window. */
+  quit() {
+    if (this.model && this.stack.canUndo && !confirm('Exit? Unsaved changes will be lost.')) return;
+    navigator.sendBeacon?.('/api/quit');
+    window.close();
+    setTimeout(() => { document.body.innerHTML = '<p style="padding:20px">The viewer has stopped. You can close this window.</p>'; }, 300);
+  }
+
   /** @param {string} theme */
-  _applyTheme(theme) {
+  applyTheme(theme) {
+    if (!THEME_BG[theme]) theme = 'classic';
     document.documentElement.dataset.theme = theme;
     writePref('theme', theme);
-    const bg = getComputedStyle(document.documentElement).getPropertyValue('--view-bg').trim() || '#20242b';
-    this.viewer.setBackground(bg);
+    this.viewer.setBackground(this.viewBg || THEME_BG[theme]);
+    this._schedulePanels();
   }
 
   /** @param {boolean} on @param {string} [text] @param {number} [pct] */
   _progress(on, text = '', pct = 0) {
     $('progress').hidden = !on;
+    clearInterval(this._progTimer);
     if (on) {
       $('errorBox').hidden = true;
       $('progressText').textContent = text;
       $('progressBar').style.width = pct + '%';
+      const t0 = this._loadStart || performance.now();
+      const tick = () => { $('progressTime').textContent = ((performance.now() - t0) / 1000).toFixed(0) + ' s'; };
+      tick();
+      this._progTimer = setInterval(tick, 500);
     }
   }
 
@@ -490,7 +896,7 @@ export class App {
   status(msg) {
     $('stMsg').textContent = msg;
     clearTimeout(this._stTimer);
-    this._stTimer = setTimeout(() => { $('stMsg').textContent = ''; }, 8000);
+    this._stTimer = setTimeout(() => { $('stMsg').textContent = ''; }, 10000);
   }
 
   _updateStatus() {
