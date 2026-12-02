@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>STEP Explode Viewer — unit tests</title>
+  <link rel="icon" href="data:,">
+  <script type="importmap">
+  { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+  </script>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 20px; }
+    .pass { color: #1a7f37; } .fail { color: #cf222e; font-weight: 600; }
+    td { padding: 2px 10px; vertical-align: top; } #sum { font-size: 18px; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <h2>Unit tests</h2>
+  <div id="sum">Running…</div>
+  <table id="out"></table>
+  <script>
+    // Keep run.py alive while this page is open.
+    if (location.protocol === 'http:') {
+      new Worker('js/heartbeat.worker.js');
+      addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));
+    }
+  </script>
+  <script type="module" src="js/tests.js"></script>
+</body>
+</html>

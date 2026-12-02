@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Developer check (not needed to run the app): end-to-end acceptance tests in Chrome.
+
+Needs: pip install playwright (and Chrome or Chromium).
+    python run.py --no-browser --no-timeout --port 8765
+    python tools/e2e_check.py [http://127.0.0.1:8765/]
+Set CHROME=/path/to/chrome to use a given browser.
+"""
+import asyncio
+import os
+import re
+import sys
+import tempfile
+import zipfile
+
+from playwright.async_api import async_playwright
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765/"
+TMP = tempfile.mkdtemp()
+RESULTS = []
+
+
+def check(name, cond, info=""):
+    RESULTS.append((name, bool(cond)))
+    print(("PASS " if cond else "FAIL ") + name + (("  " + str(info)) if info != "" else ""))
+
+
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME") or None,
+                                    args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+        ctx = await b.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
+        await ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE[:-1])
+        pg = await ctx.new_page()
+        pg.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        errs = []
+        pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        pg.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+        await pg.goto(BASE + "index.html")
+        await pg.wait_for_function("window.app")
+        check("drop hint visible at start", await pg.is_visible("#dropHint .big"))
+
+        # --- bad file -> clear error
+        await pg.set_input_files("#fileInput", files=[{"name": "bad.step", "mimeType": "application/octet-stream", "buffer": b"hello, not a step file"}])
+        await pg.wait_for_selector("#errorBox:not([hidden])", timeout=20000)
+        check("bad file shows an error", "not a STEP" in (await pg.inner_text("#errorText")))
+        await pg.click("#btnErrClose")
+
+        # --- load via drag and drop
+        await pg.evaluate("""async () => {
+          const buf = await (await fetch('samples/sample_assembly.step')).arrayBuffer();
+          const dt = new DataTransfer(); dt.items.add(new File([buf], 'sample_assembly.step'));
+          window.dispatchEvent(new DragEvent('dragenter', {dataTransfer: dt}));
+          window.dispatchEvent(new DragEvent('drop', {dataTransfer: dt}));
+        }""")
+        await pg.wait_for_function("app.model && app.model.parts.length > 0", timeout=60000)
+        await pg.wait_for_timeout(400)
+        n = await pg.evaluate("[app.model.parts.length, document.querySelectorAll('.trow.part').length, app.viewer.modelRoot.children.length]")
+        check("drop: all bodies in list and 3D (>=12)", n[0] >= 12 and n[0] == n[1] == n[2], n)
+        st = await pg.inner_text("#status")
+        check("status bar shows units and part count", "mm" in st and "19 parts" in st, st.replace("\n", " | "))
+
+        # helper: screen point of a world point
+        scr = """(w) => { const v = app.viewer.project(w); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + v.x, r.top + v.y]; }"""
+
+        # --- drag a part with the mouse (GPU pick + axis math)
+        await pg.evaluate("app.viewer.setView('front')")
+        await pg.wait_for_timeout(200)
+        pid = await pg.evaluate("app.model.parts.find(q => q.name === 'top_plate').id")
+        xy = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{pid}'); return ({scr})([p.center[0]+60, p.center[1], p.center[2]]); }})()")
+        await pg.mouse.move(*xy); await pg.mouse.down()
+        for k in range(1, 11):
+            await pg.mouse.move(xy[0] + 3 * k, xy[1] - 6 * k)
+        await pg.mouse.up()
+        await pg.wait_for_timeout(200)
+        d = await pg.evaluate("""(id) => { const m = app.model, p = m.partById.get(id), mesh = app.viewer.meshes.get(id);
+          const disp = [mesh.position.x-p.pos[0], mesh.position.y-p.pos[1], mesh.position.z-p.pos[2]];
+          const dir = m.axisOf(p).dir; const c = [disp[1]*dir[2]-disp[2]*dir[1], disp[2]*dir[0]-disp[0]*dir[2], disp[0]*dir[1]-disp[1]*dir[0]];
+          return {offset: p.offset, off_axis: Math.hypot(...c), sel: [...app.selection.ids], undo: app.stack.undoList.length}; }""", pid)
+        check("drag moves the part (GPU pick)", abs(d["offset"]) > 1, d)
+        check("drag keeps the part on its axis", d["off_axis"] < 1e-6, d["off_axis"])
+        check("drag selected the part, one undo step", d["sel"] == [pid] and d["undo"] == 1)
+        check("3D selection highlights the list row", await pg.evaluate("document.querySelector('.trow.part.selected')?.dataset.id") == pid)
+
+        # --- reset one + reset all
+        await pg.evaluate("""() => { const e = document.getElementById('explode'); e.value = 80;
+          e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }""")
+        ids = await pg.evaluate("app.model.parts.map(p=>p.id)")
+        await pg.evaluate("app.change('test moves', app.model.parts.map((p,i)=>({kind:'part', id:p.id, key:'offset', value: (i%5)*7.3})))")
+        await pg.evaluate(f"app.selection.set(['{ids[3]}'])")
+        await pg.evaluate("app.resetSelected()")
+        check("reset one part -> offset 0", await pg.evaluate(f"app.model.partById.get('{ids[3]}').offset") == 0)
+        await pg.click("#btnResetAll")
+        exact = await pg.evaluate("""() => app.model.parts.every(p => { const m = app.viewer.meshes.get(p.id);
+           return m.position.x === p.pos[0] && m.position.y === p.pos[1] && m.position.z === p.pos[2]; })""")
+        check("reset all -> exact start position (and explode 0)", exact and await pg.evaluate("app.model.globals.explode") == 0)
+
+        # --- opacity of one part
+        await pg.evaluate(f"app.showTab('part'); app.selection.set(['{ids[0]}'], '{ids[0]}')")
+        await pg.wait_for_timeout(100)
+        await pg.evaluate("""() => { const r = document.querySelector('#props input[type=range]'); r.value = 35;
+          r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); }""")
+        ops = await pg.evaluate("app.model.parts.map(p => [app.viewer.meshes.get(p.id).material.opacity, app.viewer.meshes.get(p.id).material.depthWrite])")
+        check("opacity: only one part changes (depthWrite off)", abs(ops[0][0] - 0.35) < 1e-6 and ops[0][1] is False and all(o[0] == 1 and o[1] for o in ops[1:]))
+
+        # --- color drop-down in the Part tab: hover previews, Esc goes back, hex + Enter keeps, Automatic resets
+        await pg.wait_for_timeout(100)
+        col = lambda: pg.evaluate(f"[app.model.partById.get('{ids[0]}').color, app.viewer.meshes.get('{ids[0]}').material.color.getHexString()]")
+        c0 = await col()
+        await pg.locator("#props .cf-button").first.click()
+        await pg.locator(".cf-pop .cf-cell[title*='#BE0032']").first.hover()
+        cprev = await col()
+        await pg.keyboard.press("Escape")
+        cesc = await col()
+        check("color hover previews, Esc goes back (no undo step)", cprev[1] == "be0032" and cesc == c0 and await pg.evaluate("app.stack.undoList.at(-1).label") == "Opacity", [c0, cprev, cesc])
+        await pg.locator("#props .cf-button").first.click()
+        await pg.fill(".cf-pop .cf-hex input", "#12a")
+        await pg.keyboard.press("Enter")
+        c = await col()
+        check("hex in the drop-down sets the part color (#12a -> #1122aa)", c[0] == "#1122aa" and c[1] == "1122aa", c)
+        await pg.locator("#props .cf-button").first.click()
+        await pg.locator(".cf-pop .cf-auto:not(.cf-distinct)").click()
+        ca = await col()
+        check("Automatic clears the part color", ca[0] is None and ca[1] == c0[1], ca)
+        await pg.locator("#props .cf-button").first.click()
+        await pg.fill(".cf-pop .cf-hex input", "#12a")
+        await pg.keyboard.press("Enter")
+
+        # --- color modes update at once
+        async def mode(v):
+            await pg.evaluate(f"app.change('Color mode', [{{kind:'global', id:'', key:'colorMode', value:'{v}'}}])")
+        before = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
+        await mode("part")
+        after = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
+        nm = await pg.evaluate("app.model.parts.map(p => p.name)")
+        cmap = dict(zip(nm, after))
+        touching = [('bolt_M10x90', 'washer_M10'), ('washer_M10', 'top_plate'), ('nut_M10', 'base_plate'), ('spacer_tube', 'top_plate'),
+                    ('spacer_tube', 'base_plate'), ('shaft', 'top_plate'), ('base_plate', 'top_plate')]
+        check("color mode 'By part': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
+              [(a, b) for a, b in touching if cmap[a] == cmap[b]])
+        for m in ["axis", "single", "group", "step"]:
+            await mode(m)
+
+        # --- painted group: only the members change color, in step mode
+        await pg.evaluate("""() => { const ids = app.model.parts.filter(p => /bolt|washer/.test(p.name)).map(p=>p.id); app.selection.set(ids); app.createGroup(); }""")
+        await pg.wait_for_timeout(100)
+        await pg.locator("#groupList .cf-button").first.click()
+        await pg.fill(".cf-pop .cf-hex input", "#00cc44")
+        await pg.keyboard.press("Enter")
+        cols = await pg.evaluate("""() => app.model.parts.map(p => [p.name, app.viewer.meshes.get(p.id).material.color.getHexString(), p.stepColor])""")
+        members = [c for c in cols if re.match(r"(bolt|washer)", c[0])]
+        others = [c for c in cols if not re.match(r"(bolt|washer)", c[0]) and c[0] != 'base_plate']
+        check("group color (hex) paints only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
+              and all(c[1] != "00cc44" for c in others))
+
+        # --- undo / redo with keyboard
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("Control+z")
+        un = await pg.evaluate("[...app.model.groups.values()][0].paint")
+        await pg.keyboard.press("Control+Shift+z")
+        re_ = await pg.evaluate("[...app.model.groups.values()][0].paint")
+        check("undo/redo (group paint)", un is False and re_ is True, [un, re_])
+        for _ in range(80):
+            await pg.keyboard.press("Control+z")
+        check("undo all returns to the loaded state",
+              await pg.evaluate("app.model.parts.every(p => p.offset === 0 && p.opacity === 1 && p.color === null) && app.model.groups.size === 0 && !app.stack.canUndo"))
+        for _ in range(80):
+            await pg.keyboard.press("Control+Shift+z")
+        st_ = await pg.evaluate("[app.model.groups.size, app.model.parts[0].color, app.stack.undoList.length, app.stack.redoList.length, app.stack.undoList.map(c=>c.label).join(',')]")
+        check("redo all returns to the last state", st_[0] == 1 and st_[1] == '#1122aa', st_)
+
+        # --- labels: show, drag, anchor drag, edit text
+        await pg.evaluate("app.viewer.setView('iso'); app.selection.clear()")
+        shaft = await pg.evaluate("app.model.parts.find(p=>p.name==='shaft').id")
+        await pg.evaluate(f"app.markLabels(['{shaft}'], true)")
+        await pg.wait_for_timeout(200)
+        it = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return it && [r.left + it.x + it.w/2, r.top + it.y + it.h/2, it.dx, it.dy]; }})()")
+        check("label shows for a marked part", it is not None)
+        await pg.mouse.move(it[0], it[1]); await pg.mouse.down()
+        for k in range(1, 9):
+            await pg.mouse.move(it[0] + 5 * k, it[1] + 4 * k)
+        await pg.mouse.up()
+        lab = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
+        cam_same = await pg.evaluate("app.stack.undoList.at(-1).label")
+        check("drag a label moves only the label (one undo step)", abs(lab["dx"] - (it[2] + 40)) < 1.5 and abs(lab["dy"] - (it[3] + 32)) < 1.5 and cam_same == "Move label", [lab["dx"], lab["dy"], cam_same])
+        # anchor drag: the part is selected now (click on label selects); drag the anchor square onto the top plate area of the shaft
+        anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.ax, r.top + it.ay]; }})()")
+        sel_now = await pg.evaluate("[...app.selection.ids]")
+        target = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{shaft}'); return ({scr})([p.center[0], p.center[1] - 9.9, p.center[2] + 40]); }})()")
+        await pg.mouse.move(*anc); await pg.mouse.down()
+        for k in range(1, 11):
+            await pg.mouse.move(anc[0] + (target[0] - anc[0]) * k / 10, anc[1] + (target[1] - anc[1]) * k / 10)
+        await pg.mouse.up()
+        lab2 = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
+        check("drag the anchor puts it on the part surface", sel_now == [shaft] and lab2["anchor"] is not None, lab2["anchor"])
+        await pg.mouse.click(it[0] + 40, it[1] + 32)
+        await pg.wait_for_timeout(200)
+        foc = await pg.evaluate("[app.tab, document.activeElement && document.activeElement.tagName, document.activeElement && document.activeElement.closest('#labelBox') !== null]")
+        check("click on a label opens its text in the Part tab", foc == ["part", "TEXTAREA", True], foc)
+        await pg.keyboard.press("Control+a")
+        await pg.keyboard.type("Main shaft")
+        await pg.wait_for_timeout(150)
+        live = await pg.evaluate(f"app.annotations.items.find(i => i.partId === '{shaft}').lines.join('|')")
+        await pg.keyboard.press("Enter")
+        await pg.keyboard.type("Ø20")
+        await pg.evaluate("document.activeElement.blur()")
+        txt = await pg.evaluate(f"app.model.partById.get('{shaft}').label.text")
+        check("label text updates while typing; 2 lines kept on leave", live == "Main shaft" and txt == "Main shaft\nØ20", [live, txt])
+        await pg.evaluate("app.setGlobal('bw', 'labels', {borderWidth: 3})")
+        check("label box line weight", await pg.evaluate("app.model.globals.labels.borderWidth") == 3)
+
+        # --- screenshots (labels are in the PNG)
+        async def shot(scale, transparent, labels=True):
+            await pg.evaluate(f"""async () => {{ const c = app.capture; c.scale.value = '{scale}'; c.transparent.checked = {str(transparent).lower()};
+              c.labels.checked = {str(labels).lower()}; await c.capture(); }}""")
+            return await pg.evaluate("""async () => { const s = app.capture.shots.at(-1); const bm = await createImageBitmap(s.blob);
+              const cv = new OffscreenCanvas(bm.width, bm.height); const g = cv.getContext('2d'); g.drawImage(bm, 0, 0);
+              const d = g.getImageData(0, 0, bm.width, bm.height).data; let a0 = 0, a255 = 0;
+              for (let i = 3; i < d.length; i += 4) { if (d[i] === 0) a0++; else if (d[i] === 255) a255++; }
+              const it = app.annotations.items[0]; const k = bm.width / app.viewer.renderer.domElement.clientWidth;
+              const lx = Math.round((it.x + it.w - 3.6) * k), ly = Math.round((it.y + it.h / 2) * k); const li = (ly * bm.width + lx) * 4;
+              const head = new Uint8Array(await s.blob.slice(0, 32).arrayBuffer());
+              return {bw: bm.width, bh: bm.height, cw: app.viewer.renderer.domElement.width, ch: app.viewer.renderer.domElement.height,
+                a0, a255, colorType: head[25], name: s.name, labelPx: [d[li], d[li+1], d[li+2], d[li+3]]}; }""")
+        s1 = await shot(2, True)
+        check("2x screenshot = 2 x canvas pixel size", s1["bw"] == 2 * s1["cw"] and s1["bh"] == 2 * s1["ch"], [s1["bw"], s1["cw"]])
+        check("transparent screenshot has real alpha", s1["colorType"] == 6 and s1["a0"] > 1000 and s1["a255"] > 1000)
+        check("label box is in the screenshot (white fill)", s1["labelPx"][:3] == [255, 255, 255] and s1["labelPx"][3] == 255, s1["labelPx"])
+        s2 = await shot(1, False, labels=False)
+        check("solid screenshot: no transparent pixels", s2["a0"] == 0 and s2["bw"] == s2["cw"])
+        check("file name <model>_<YYYYMMDD-HHMMSS>.png", re.fullmatch(r"sample_assembly_\d{8}-\d{6}\.png", s2["name"]) is not None, s2["name"])
+        async with pg.expect_download() as dl:
+            await pg.click("#btnZip")
+        z = await dl.value
+        zp = os.path.join(TMP, z.suggested_filename)
+        await z.save_as(zp)
+        check("ZIP has all screenshots", len(zipfile.ZipFile(zp).namelist()) == 2)
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("p")
+        await pg.wait_for_timeout(300)
+        check("shortcut P captures", await pg.evaluate("app.capture.shots.length") == 3)
+
+        # --- section: cutaway, caps, pick on a cap, traces clipped
+        await pg.evaluate("""() => { app.selection.clear(); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0.6}]);
+           app.setGlobal('sec','section',{mode:'cutaway', caps: true, planes:[{axis:'x',on:true,pos:0.5,flip:false},{axis:'y',on:true,pos:0.5,flip:true},{axis:'z',on:false,pos:0.5,flip:false}]});
+           app.viewer.setView('iso'); }""")
+        await pg.wait_for_timeout(300)
+        caps = await pg.evaluate("[...app.viewer.caps.values()].filter(c => c.cap.visible).length")
+        check("section caps made for cut parts", caps > 0, caps)
+        tr = await pg.evaluate("app.viewer.traces[0].material.clippingPlanes?.length || 0")
+        check("trace lines of cut parts are clipped by the section", tr == 2, tr)
+        # click on the shaft cap: the cut face at x=0..r, y=-r..0 region near the axis
+        cxy = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{shaft}'); const d = app.model.displacement(p); return ({scr})([3 + d[0], -3 + d[1], p.center[2] + d[2] + 20]); }})()")
+        hit = await pg.evaluate(f"(() => {{ const h = app.viewer.pick({cxy[0]}, {cxy[1]}); return h && [app.model.partById.get(h.partId).name, h.faceIndex]; }})()")
+        check("pick on a section cap selects that part", hit is not None and hit[0] == "shaft" and hit[1] == -1, hit)
+        await pg.screenshot(path=os.path.join(TMP, "cutaway.png"))
+        await pg.evaluate("app.setCut(app.model.parts.map(p=>p.id), false, [app.model.parts.find(p=>p.name==='shaft').id])")
+        nc = await pg.evaluate("app.model.parts.filter(p => p.cut).length")
+        check("cut selected parts only", nc == 1)
+
+        # --- traces: per part, hidden behind parts
+        await pg.evaluate("app.setGlobal('s','section',{planes: app.model.globals.section.planes.map(p => ({...p, on:false}))}); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0.6}])")
+        n0 = await pg.evaluate("app.viewer.traces.reduce((s, t) => s + (t.visible ? t.geometry.attributes.instanceStart.count : 0), 0)")
+        nut = await pg.evaluate("app.model.parts.find(p => p.name === 'nut_M10').id")
+        await pg.evaluate(f"app.change('tr', [{{kind:'part', id:'{nut}', key:'trace', value:false}}])")
+        n1 = await pg.evaluate("app.viewer.traces.reduce((s, t) => s + (t.visible ? t.geometry.attributes.instanceStart.count : 0), 0)")
+        check("trace line can be hidden per part", n1 == n0 - 1, [n0, n1])
+        await pg.evaluate("app.setGlobal('t','traces',{behind:'hidden', type:'phantom'})")
+        tinfo = await pg.evaluate("[app.viewer.traces[1].material.depthTest, app.viewer.traces[3].visible, app.viewer.traces[1].material.uniforms.dashPat.value.filter(v=>v>0).length]")
+        check("traces: depth tested, hidden-line pass, phantom pattern (6 parts)", tinfo == [True, True, 6], tinfo)
+
+        # --- section grid, origin, hatch
+        await pg.evaluate("app.showTab('section')")
+        await pg.wait_for_timeout(100)
+        await pg.locator("#sectionPanel .plane-row input[type=number]").nth(2).fill("12.34")
+        await pg.locator("#sectionPanel .plane-row input[type=number]").nth(2).press("Enter")
+        at = await pg.evaluate("app.model.globals.section.planes[2]")
+        check("plane position snaps to the 0.1 mm grid", abs(at["at"] - 12.3) < 1e-9 and at["on"], at)
+        await pg.locator("#sectionPanel .plane-btns").nth(2).locator("text=Origin").click()
+        check("Origin button puts the plane at 0", await pg.evaluate("app.model.globals.section.planes[2].at") == 0)
+        await pg.evaluate(f"app.setGlobal('h','section',{{hatch: {{...app.model.globals.section.hatch, on: true}}}}); app.change('hs', [{{kind:'part', id:'{shaft}', key:'hatch', value:{{type:'ansi37', angle:30, spacing:2, color:'#000000', width:1}}}}])")
+        hu = await pg.evaluate(f"(() => {{ const c = [...app.viewer.caps.entries()].find(([k, c]) => k.startsWith('{shaft}|') && c.cap.visible); return c && c[1].cap.material.userData.hatch.hType.value; }})()")
+        check("per-part hatch (ANSI37) on the shaft cap", hu == 4, hu)
+        check("section plane outline shows", await pg.evaluate("app.viewer.planeVis[2].visible"))
+        await pg.evaluate("app.setGlobal('s','section',{planes: app.model.globals.section.planes.map(p => ({...p, on:false}))}); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0}])")
+
+        # --- explode: distance, set from current place, steps
+        await pg.evaluate("app.resetAll(); app.setGlobal('s','section',{planes: app.model.globals.section.planes.map(p => ({...p, on:false}))})")
+        nutp = await pg.evaluate("app.model.parts.find(p => p.name === 'nut_M10 (2)').id")
+        await pg.evaluate(f"app.selection.set(['{nutp}'], '{nutp}'); app.change('mv', [{{kind:'part', id:'{nutp}', key:'offset', value:-123.4}}]); app.setExplodeFromCurrent(app.selectedUnits())")
+        ex = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{nutp}'); return [p.explodeDir, p.explodeDist, p.offset]; }})()")
+        check("Set from current place: distance = the move, offset 0", ex == ['dist', -123.4, 0], ex)
+        await pg.evaluate("app.change('ex', [{kind:'global', id:'', key:'explode', value: 1}])")
+        al = await pg.evaluate(f"(() => {{ const m = app.model, p = m.partById.get('{nutp}'); const d = m.displacement(p), a = m.axisOf(p).dir; return d[0]*a[0]+d[1]*a[1]+d[2]*a[2]; }})()")
+        check("Explode 100 % puts the part at its set place", abs(al + 123.4) < 1e-6, al)
+        await pg.evaluate(f"app.change('st', [{{kind:'part', id:'{nutp}', key:'explodeStep', value: 1}}]); app.change('ex', [{{kind:'global', id:'', key:'explode', value: 0.5}}])")
+        al2 = await pg.evaluate(f"(() => {{ const m = app.model, p = m.partById.get('{nutp}'); const d = m.displacement(p); return Math.hypot(...d); }})()")
+        check("explode step 1 has not started at 50 %", al2 < 1e-9, al2)
+        await pg.evaluate("app.change('ex', [{kind:'global', id:'', key:'explode', value: 0}])")
+
+        # --- distinct auto color, selection glow (not in screenshots)
+        await pg.evaluate(f"app.showTab('part'); app.selection.set(['{nutp}'], '{nutp}')")
+        await pg.wait_for_timeout(150)
+        before_c = await pg.evaluate(f"app.model.displayColor(app.model.partById.get('{nutp}'))")
+        await pg.locator("#props .cf-button").first.click()
+        await pg.locator(".cf-pop .cf-distinct").click()
+        after_c = await pg.evaluate(f"app.model.partById.get('{nutp}').color")
+        check("Auto distinct color sets a new palette color", after_c and after_c != before_c, [before_c, after_c])
+        glow = await pg.evaluate(f"(() => {{ const o = app.viewer.meshes.get('{nutp}').userData.outline; return !!o && o.every(x => x.visible); }})()")
+        check("selected part has the glow outline", glow)
+        await pg.evaluate("app.capture.selHl.checked = false")
+        hid = await pg.evaluate("""(async () => { let seen = null; const v = app.viewer; const f = () => { seen = v.hideSelection; }; v.addEventListener('render', f, {once: true});
+            await app.capture.capture(); return seen; })()""")
+        check("selection highlight is hidden in screenshots (default)", hid is True and await pg.evaluate("app.viewer.hideSelection") is False, hid)
+
+        # --- far part still gets its section cap
+        sh2 = await pg.evaluate("app.model.parts.find(p => p.name === 'shaft').id")
+        await pg.evaluate(f"app.change('far', [{{kind:'part', id:'{sh2}', key:'axis', value:{{mode:'x', dir:[1,0,0], origin:null, flip:false}}}}, {{kind:'part', id:'{sh2}', key:'offset', value: 600}}]); app.setGlobal('s','section',{{planes:[{{axis:'x',on:false,at:null,flip:false}},{{axis:'y',on:true,at:0,flip:false}},{{axis:'z',on:false,at:null,flip:false}}]}})")
+        fc = await pg.evaluate(f"[...app.viewer.caps.entries()].some(([k, c]) => k.startsWith('{sh2}|') && c.cap.visible && c.cap.position.distanceTo(app.viewer.meshes.get('{sh2}').getWorldPosition(c.cap.position.clone())) < 200)")
+        check("part moved 600 mm still gets a cap at the part", fc)
+        await pg.evaluate("app.resetSession()")
+
+        # --- camera: view cube, Space, frame, normal to, ortho, fixed scale
+        await pg.evaluate("document.activeElement.blur(); app.viewer.setView('iso')")
+        await pg.keyboard.press("Space")
+        check("Space opens the large view cube", await pg.evaluate("app.viewCube.big"))
+        await pg.keyboard.press("Escape")
+        cube_xy = await pg.evaluate("""(() => { const vc = app.viewCube; vc.render(); const v = new (app.viewer.camera.position.constructor)(0.5, 0, 0).applyMatrix4(vc.cube.matrix).project(vc.camera);
+            const r = vc.canvas.getBoundingClientRect(); return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; })()""")
+        await pg.mouse.click(*cube_xy)
+        await pg.wait_for_timeout(100)
+        vd = await pg.evaluate("app.viewer.viewDir().toArray()")
+        check("click RIGHT on the cube gives the right view (+X)", abs(vd[0] - 1) < 1e-3, vd)
+        await pg.evaluate("app.setFrame([0, 1, 0], [0, 0, 1]); app.viewer.setView('front')")
+        vd = await pg.evaluate("app.viewer.viewDir().toArray()")
+        check("model frame +Y up: Front looks from +Z", abs(vd[2] - 1) < 1e-3, vd)
+        await pg.evaluate("app.setFrame([0, 0, 1], [0, -1, 0]); app.viewer.setView('iso'); app.startPick('normal')")
+        tp = await pg.evaluate(f"(() => {{ const p = app.model.parts.find(q => q.name === 'top_plate'); return ({scr})([60, 30, 68]); }})()")
+        await pg.mouse.click(*tp)
+        vd = await pg.evaluate("app.viewer.viewDir().toArray()")
+        check("Normal to face (top of plate) looks along Z", abs(abs(vd[2]) - 1) < 1e-3, vd)
+        await pg.evaluate("app.setViewOption({projection: 'ortho'})")
+        check("orthographic camera", await pg.evaluate("app.viewer.camera.isOrthographicCamera === true"))
+        await pg.evaluate("app.setViewOption({fixedScale: true, scaleA: 1, scaleB: 1, dpi: 96})")
+        ppu = await pg.evaluate("""(() => { const a = app.viewer.project([0, 0, 0]), b = app.viewer.project([10, 0, 0]), c = app.viewer.project([0, 10, 0]);
+            const k = app.viewer.basePixelRatio(); return Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y)) * k / 10; })()""")
+        check("fixed scale 1:1 at 96 dpi = 3.78 px per mm in the image", abs(ppu - 96 / 25.4) < 0.01, ppu)
+        await pg.evaluate("app.setViewOption({fixedScale: false, projection: 'persp'})")
+
+        # --- extra features smoke
+        await pg.evaluate("app.setViewOption({edges: true, supersample: true}); app.applyTheme('dark');")
+        await pg.wait_for_timeout(300)
+        await pg.screenshot(path=os.path.join(TMP, "dark.png"))
+        await pg.evaluate("app.setViewOption({supersample: false}); app.applyTheme('classic');")
+        rt = await pg.evaluate("""() => { const strip = (o) => { o = JSON.parse(JSON.stringify(o)); delete o.camera; return JSON.stringify(o); };
+            app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
+            app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
+        check("reset session, then load session restores everything (labels, section, groups)", rt[0] and rt[1], rt)
+        await pg.evaluate("app.capture.secs.innerHTML = '<option value=1>1</option>'")
+        async with pg.expect_download(timeout=20000) as dl2:
+            await pg.evaluate("app.capture.record()")
+        v = await dl2.value
+        vp = os.path.join(TMP, v.suggested_filename)
+        await v.save_as(vp)
+        check("WebM recording downloads", vp.endswith(".webm") and os.path.getsize(vp) > 1000)
+
+        # --- cancel a load: the old model stays
+        await pg.evaluate("""async () => { const buf = await (await fetch('samples/stress_201.step')).arrayBuffer(); app.stack.clear(); app._loadBuffer(buf, 'stress_201.step'); }""")
+        await pg.click("#btnCancelLoad")
+        await pg.wait_for_timeout(1500)
+        check("cancel load keeps the old model", await pg.evaluate("app.model.fileName === 'sample_assembly.step' && document.getElementById('progress').hidden"))
+
+        # --- close model
+        await pg.evaluate("app.closeModel()")
+        check("File > Close empties the window", await pg.evaluate("app.model === null && app.viewer.meshes.size === 0 && document.querySelectorAll('.trow').length === 0")
+              and await pg.is_visible("#dropHint .big"))
+
+        # --- 200-part assembly with edges: load + render time
+        await pg.evaluate("""async () => { const buf = await (await fetch('samples/stress_201.step')).arrayBuffer(); app._loadBuffer(buf, 'stress_201.step'); }""")
+        await pg.wait_for_function("app.model && app.model.fileName === 'stress_201.step'", timeout=120000)
+        await pg.wait_for_timeout(400)
+        perf = await pg.evaluate("""() => { const v = app.viewer; const tt = []; for (let i=0;i<20;i++){ v.camera.position.x += 1; const s=performance.now(); v.render(); v.renderer.getContext().finish(); tt.push(performance.now()-s);}
+            const pk = []; const r = v.renderer.domElement.getBoundingClientRect(); for (let i=0;i<10;i++){ const s=performance.now(); v.pick(r.left + r.width/2, r.top + r.height/2); pk.push(performance.now()-s);}
+            pk.sort((a, b) => a - b); tt.sort((a, b) => a - b);
+            return {parts: app.model.parts.length, msRender: tt[10], msPick: pk[5]}; }""")
+        check("200-part assembly loads", perf["parts"] == 201, perf)
+        print("   software GL (no GPU), median: %.1f ms per frame with edges, %.1f ms per pick" % (perf["msRender"], perf["msPick"]))
+
+        check("no console errors", len([e for e in errs if "GPU stall" not in e]) == 0, errs[:5])
+        await b.close()
+    ok = sum(1 for _, o in RESULTS if o)
+    print("\n%d/%d checks passed (screenshots in %s)" % (ok, len(RESULTS), TMP))
+    return 0 if ok == len(RESULTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
