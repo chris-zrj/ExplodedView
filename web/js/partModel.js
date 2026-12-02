@@ -27,6 +27,7 @@ import {
  *   geometry: number, stepColor: string|null, color: string|null, opacity: number,
  *   axis: AxisSpec, offset: number, group: string|null, visible: boolean,
  *   explodeDir: 'auto'|'+'|'-'|'none', label: LabelSpec, cut: boolean, initialName: string,
+ *   trace: boolean|null, hatch: HatchSpec|null,
  *   quat: number[], pos: Vec3, center: Vec3, autoDir: Vec3, autoSnapped: string|null, size: number
  * }} Part
  */
@@ -87,6 +88,25 @@ function hslToHex(h, s, l) {
 /** @returns {AxisSpec} */
 export const defaultAxis = () => ({ mode: 'auto', dir: [0, 0, 1], origin: null, flip: false });
 
+/**
+ * Section cap hatch. type: 'none' | 'ansi31' (iron, general) | 'ansi32' (steel) | 'ansi33' (bronze, brass)
+ * | 'ansi37' (lead, rubber, crosshatch) | 'ansi38' (aluminum). angle in degrees.
+ * spacing in model units (null = automatic). width in px.
+ * @typedef {{type: string, angle: number, spacing: number|null, color: string, width: number}} HatchSpec
+ */
+export const HATCH_TYPES = [
+  ['none', 'None (solid)'], ['ansi31', 'ANSI31 iron / general'], ['ansi32', 'ANSI32 steel'],
+  ['ansi33', 'ANSI33 bronze, brass'], ['ansi37', 'ANSI37 lead, rubber (cross)'], ['ansi38', 'ANSI38 aluminum'],
+];
+
+/** Trace line types after ASME Y14.2 (dash lengths in mm on paper). */
+export const LINE_TYPES = {
+  continuous: { name: 'Continuous', pattern: [] },
+  hidden: { name: 'Hidden (dashed)', pattern: [3, 1] },
+  center: { name: 'Center (long-short)', pattern: [20, 1.5, 3, 1.5] },
+  phantom: { name: 'Phantom (long-short-short)', pattern: [20, 1.5, 3, 1.5, 3, 1.5] },
+};
+
 /** @returns {LabelSpec} */
 export const defaultLabel = () => ({ text: null, show: null, dx: null, dy: null, anchor: null, size: null });
 
@@ -99,21 +119,25 @@ export const defaultGlobals = () => ({
   // Callout labels: mode 'off' | 'all' | 'marked' (only parts with show = true).
   labels: {
     mode: 'off', font: 'Tahoma', size: 12, bold: false, text: '#000000',
-    box: 'box', bg: '#ffffff', bgOn: true, border: '#000000',
+    box: 'box', bg: '#ffffff', bgOn: true, border: '#000000', borderWidth: 1,
     leader: '#000000', leaderWidth: 1, end: 'dot',
   },
-  // Trace lines from the start position to the current position.
-  traces: { show: true, color: '#606060', width: 1.5, dashed: true },
+  // Trace lines from the start position to the current position (ASME Y14.2 line types).
+  // behind: 'hide' | 'hidden' (hidden-line style) | 'show' for parts of the line behind solid parts.
+  traces: { show: true, color: '#202020', width: 1.3, type: 'phantom', scale: 1, behind: 'hide' },
   // Section planes. mode 'slice': each plane removes its side. 'cutaway': only the region
-  // that all planes remove is cut (corner cut). pos: 0..1 across the model box.
+  // that all planes remove is cut (corner cut). at: plane position in model units (null = model center).
   section: {
     mode: 'slice', caps: true, capColor: '',
+    hatch: { on: false, type: 'ansi31', angle: 45, spacing: null, color: '#000000', width: 1, vary: true },
     planes: [
-      { axis: 'x', on: false, pos: 0.5, flip: false },
-      { axis: 'y', on: false, pos: 0.5, flip: false },
-      { axis: 'z', on: false, pos: 0.5, flip: false },
+      { axis: 'x', on: false, at: null, flip: false },
+      { axis: 'y', on: false, at: null, flip: false },
+      { axis: 'z', on: false, at: null, flip: false },
     ],
   },
+  // Model orientation for standard views and the view cube: up and front (toward the viewer) directions.
+  viewFrame: { up: [0, 0, 1], front: [0, -1, 0] },
 });
 
 /**
@@ -225,6 +249,8 @@ export function buildModel(data, info) {
   }
   if (!model.parts.length) { mn.fill(0); mx.fill(1); }
   model.center = /** @type {Vec3} */ (mn.map((v, k) => (v + mx[k]) / 2));
+  model.bboxMin = /** @type {Vec3} */ (mn);
+  model.bboxMax = /** @type {Vec3} */ (mx);
   model.radius = Math.max(1e-6, length(sub(/** @type {Vec3} */ (mx), /** @type {Vec3} */ (mn))) / 2);
   return model;
 }
@@ -255,6 +281,8 @@ export class AssemblyModel extends EventTarget {
     /** @type {Map<string, Group>} */ this.groups = new Map();
     /** @type {TreeNode|null} */ this.tree = null;
     /** @type {Vec3} */ this.center = [0, 0, 0];
+    /** @type {Vec3} */ this.bboxMin = [-1, -1, -1];
+    /** @type {Vec3} */ this.bboxMax = [1, 1, 1];
     this.radius = 1;
     this.globals = defaultGlobals();
     this._groupCounter = 0;
@@ -271,7 +299,7 @@ export class AssemblyModel extends EventTarget {
       id: 'p' + this.parts.length, index: this.parts.length, name: srcName, srcName, treePath, nodeId,
       geometry: xf.geometry, stepColor: rgb ? linearToHex(rgb) : null, color: null, opacity: 1,
       axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto',
-      label: defaultLabel(), cut: true, initialName: srcName,
+      label: defaultLabel(), cut: true, initialName: srcName, trace: null, hatch: null,
       quat: xf.quat, pos: xf.pos, center: add(mat3MulVec(R, cLocal), xf.pos),
       autoDir: snap.dir, autoSnapped: snap.snapped,
       size: length(sub(g.bboxMax, g.bboxMin)),
@@ -452,13 +480,42 @@ export class AssemblyModel extends EventTarget {
     return mode === 'all' ? s !== false : s === true;
   }
 
+  /** True if the trace line of this part is drawn. @param {Part} p */
+  traceShown(p) {
+    if (!p.visible) return false;
+    return p.trace === null || p.trace === undefined ? this.globals.traces.show : p.trace;
+  }
+
+  /** Hatch of a part's section cap (part setting or the default). @param {Part} p @returns {HatchSpec & {on: boolean}} */
+  hatchOf(p) {
+    const d = this.globals.section.hatch;
+    if (p.hatch) return { ...d, ...p.hatch, on: p.hatch.type !== 'none', spacing: p.hatch.spacing ?? d.spacing ?? this.radius / 25 };
+    // Default: neighbors get other angles and spacings, as on a drawing.
+    const k = p.index % 4;
+    return { ...d, on: d.on && d.type !== 'none', angle: d.vary ? d.angle + (k % 2) * 90 : d.angle,
+      spacing: (d.spacing ?? this.radius / 25) * (d.vary && k >= 2 ? 0.65 : 1) };
+  }
+
+  /** Section plane position in model units. @param {number} k axis 0..2 @param {{at?: number|null, pos?: number}} pl */
+  planeAt(k, pl) {
+    if (pl.at !== null && pl.at !== undefined) return pl.at;
+    if (pl.pos !== undefined) return this.center[k] - this.radius + 2 * this.radius * pl.pos; // older files
+    return this.center[k];
+  }
+
+  /** Grid for section positions: 0.1 mm in the model unit. */
+  get grid() {
+    const u = this.units.split(' ')[0];
+    return { mm: 0.1, cm: 0.01, m: 0.0001, in: 0.005, ft: 0.0005 }[u] || 0.1;
+  }
+
   /** Changes back to the state just after loading (all edits, groups and settings). @returns {Change[]} */
   resetSessionChanges() {
     /** @type {Change[]} */
     const out = [];
     for (const p of this.parts) {
       const init = { name: p.initialName, axis: defaultAxis(), offset: 0, color: null, opacity: 1, visible: true,
-        group: null, explodeDir: 'auto', label: defaultLabel(), cut: true };
+        group: null, explodeDir: 'auto', label: defaultLabel(), cut: true, trace: null, hatch: null };
       for (const [k, v] of Object.entries(init)) {
         if (JSON.stringify(p[k]) !== JSON.stringify(v)) out.push({ kind: 'part', id: p.id, key: k, value: v });
       }

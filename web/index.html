@@ -63,6 +63,7 @@
       <div id="groupList" class="group-list"></div>
     </aside>
 
+    <section id="center">
     <section id="viewport">
       <div id="dropHint" class="center-msg">
         <div class="big">Drop a STEP file here</div>
@@ -86,13 +87,16 @@
         </div>
       </div>
       <div id="pickHint" hidden></div>
-      <div id="thumbs" hidden>
-        <div id="thumbList"></div>
-        <div class="thumb-actions">
-          <button id="btnZip" title="Download all screenshots as ZIP">ZIP</button>
-          <button id="btnClearShots" title="Delete all screenshots">Clear</button>
-        </div>
+    </section>
+    <section id="shots" class="panel">
+      <div class="pane-title"><span>Screenshots <span id="shotCount"></span></span>
+        <span class="pt-btns">
+          <button id="btnZip" class="small" title="Download all screenshots as ZIP">Download all (ZIP)</button>
+          <button id="btnClearShots" class="small" title="Delete all screenshots">Clear</button>
+        </span>
       </div>
+      <div id="thumbList" class="sunken"></div>
+    </section>
     </section>
 
     <aside id="right" class="panel">
@@ -128,8 +132,9 @@
         <tr><td>Move a part</td><td>Drag it with the left button (or one finger). It moves on its axis only.</td></tr>
         <tr><td>Turn camera</td><td>Drag on empty space, or Alt+drag on a part. Right button: pan. Wheel: zoom.</td></tr>
         <tr><td>Select</td><td>Click. Ctrl+click: add/remove. Shift+click in the list: range.</td></tr>
-        <tr><td>Labels</td><td>Drag a label to move it. Select the part, then drag the small square to move the anchor. Double-click a label to edit the text.</td></tr>
-        <tr><td>Keys</td><td>Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+O open, Ctrl+S save session, P capture, F fit, E edges, L labels, S section,
+        <tr><td>Labels</td><td>Click a label: its text opens in the Part tab. Drag a label to move it. Select the part, then drag the small square to move the anchor.</td></tr>
+        <tr><td>View cube</td><td>Space: large view selector. Click a face, an edge or a corner (26 views). The views use the model orientation (View tab).</td></tr>
+        <tr><td>Keys</td><td>Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+O open, Ctrl+S save session, Space view cube, P capture, F fit, E edges, L labels, S section,
           H hide, Shift+H show all, I isolate, G ghost, Ctrl+A select all, Esc clear selection</td></tr>
         <tr><td>Rename</td><td>Double-click a name in the list.</td></tr>
       </table>

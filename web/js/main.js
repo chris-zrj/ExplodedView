@@ -2,6 +2,8 @@
 import { buildModel, paletteColor, clone, defaultAxis } from './partModel.js';
 import { Viewer } from './scene.js';
 import { Annotations } from './annotations.js';
+import { ViewCube } from './viewCube.js';
+import { colorField } from './ui/colorField.js';
 import { CommandStack, SetPropsCommand } from './commands.js';
 import { AxisDragController, axisFromFace, axisFromTwoPoints } from './axisDrag.js';
 import { serializeSession, sessionToChanges } from './session.js';
@@ -40,6 +42,10 @@ export class App {
     const vo = readPref('viewOptions');
     if (vo) try { Object.assign(this.viewer.options, JSON.parse(vo)); } catch { /* ignore */ }
     this.viewer._resize();
+    this.viewer.setProjection(/** @type {any} */ (this.viewer.options.projection));
+    this.viewCube = new ViewCube(this.viewer, $('viewport'), (w) => this.viewer.setView(w));
+    this.viewCube.setVisible(readPref('viewCube') !== '0');
+    this.annotations.showTriad = readPref('triad') !== '0';
 
     this.tree = new PartTree($('tree'), this.selection, {
       setVisible: (ids, v) => this.setVisible(ids, v),
@@ -93,7 +99,7 @@ export class App {
     this._startHeartbeat();
     this.applyTheme(readPref('theme') || 'classic');
     this._renderPanels();
-    this.display.renderBookmarks();
+    this.capture.renderStrip();
     this._syncToolbar();
     setInterval(() => { $('stFps').textContent = this.viewer.fps ? this.viewer.fps + ' fps' : ''; }, 500);
   }
@@ -291,8 +297,9 @@ export class App {
   _renderPanels() {
     const tab = this.tab || 'part';
     const el = $('tab-' + tab);
-    const a = /** @type {HTMLElement} */ (document.activeElement);
-    if (a && el.contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|search/.test(/** @type {HTMLInputElement} */ (a).type)))) return;
+    // Do not rebuild while the user has typed something not yet applied.
+    const a = /** @type {any} */ (document.activeElement);
+    if (a && el.contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|search/.test(a.type))) && a.value !== a.defaultValue) return;
     if (tab === 'part') this.props.render();
     else if (tab === 'view') this.display.render();
     else if (tab === 'section') this.sectionPanel.render();
@@ -331,7 +338,24 @@ export class App {
         this._liveEditing = false;
         this._schedulePanels();
       },
+      /** Go back to the values before the preview (no undo step). */
+      cancel: () => {
+        if (this.model && before) this.model.apply(before);
+        before = null;
+        this._liveEditing = false;
+        this._schedulePanels();
+      },
     };
+  }
+
+  /**
+   * Color button wired to an undoable model change.
+   * @param {string} label @param {string} value @param {(hex: string) => Change[]} make
+   * @param {any} [auto] see colorField
+   */
+  colorEdit(label, value, make, auto) {
+    const le = this.liveEdit(label);
+    return colorField(value, { preview: (x) => le.preview(make(x)), commit: (x) => le.commit(make(x)), cancel: le.cancel, auto });
   }
 
   /** Slider/picker: preview on 'input', one command on 'change'. @param {HTMLInputElement} input @param {string} label @param {() => Change[]} make */
@@ -350,7 +374,9 @@ export class App {
   /** View options (edges, quality) are not undoable; they are kept for the next start. */
   setViewOption(o) {
     this.viewer.setOptions(o);
-    const keep = (({ edges, tangentEdges, edgeWidth, edgeColor, helpers, supersample }) => ({ edges, tangentEdges, edgeWidth, edgeColor, helpers, supersample }))(this.viewer.options);
+    const vo = this.viewer.options;
+    const keep = {};
+    for (const k of ['edges', 'tangentEdges', 'edgeWidth', 'edgeColor', 'helpers', 'supersample', 'projection', 'showPlanes', 'fixedScale', 'scaleA', 'scaleB', 'dpi']) keep[k] = vo[k];
     writePref('viewOptions', JSON.stringify(keep));
     this._syncToolbar();
     this._schedulePanels();
@@ -522,11 +548,36 @@ export class App {
     else this.selection.set([hit.partId], hit.partId);
   }
 
-  /** @param {'points'|'face'} kind */
+  /** @param {'points'|'face'|'normal'} kind */
   startPick(kind) {
-    if (!this.selection.ids.size) { this.status('Select a part first.'); return; }
+    if (kind !== 'normal' && !this.selection.ids.size) { this.status('Select a part first.'); return; }
+    if (!this.model) return;
     this.pick = { kind, points: [] };
-    this._pickHint(kind === 'points' ? 'Click the first point (Esc: cancel)' : 'Click a flat or round face (Esc: cancel)');
+    this._pickHint(kind === 'points' ? 'Click the first point (Esc: cancel)'
+      : kind === 'normal' ? 'Normal To: click a flat face (or a round face for its axis). Esc: cancel'
+        : 'Click a flat or round face (Esc: cancel)');
+  }
+
+  /** Model frame: up axis and front direction for standard views and the view cube. @param {number[]} up @param {number[]} front */
+  setFrame(up, front) {
+    this.change('View frame', [{ kind: 'global', id: '', key: 'viewFrame', value: { up, front } }]);
+    this.viewer.setView('iso');
+  }
+
+  /** Use the current view direction as Front (projected normal to up, snapped if near an axis). */
+  frameFrontFromView() {
+    const m = this.model;
+    if (!m) return;
+    const up = m.globals.viewFrame.up;
+    const d = this.viewer.viewDir().toArray();
+    const dot = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+    let f = [d[0] - dot * up[0], d[1] - dot * up[1], d[2] - dot * up[2]];
+    const l = Math.hypot(...f);
+    if (l < 1e-6) { this.status('Look from the side first (not from the top).'); return; }
+    f = f.map((v) => v / l);
+    const k = f.map(Math.abs).indexOf(Math.max(...f.map(Math.abs)));
+    if (Math.abs(f[k]) > Math.cos((5 * Math.PI) / 180)) f = f.map((v, i) => (i === k ? Math.sign(v) : 0));
+    this.setFrame(up, f);
   }
 
   _cancelPick() { this.pick = null; $('pickHint').hidden = true; }
@@ -541,6 +592,15 @@ export class App {
     const part = m.partById.get(hit.partId);
     if (!part) return;
     let dir = null;
+    if (this.pick.kind === 'normal') {
+      if (hit.faceIndex < 0) { this.status('Click a face of a part.'); return; }
+      const r = axisFromFace(m.geometries[part.geometry], part.quat, hit.faceIndex);
+      this._cancelPick();
+      if (!r) return;
+      this.viewer.lookAlong(r.dir);
+      this.status(`Normal to ${r.kind} face.`);
+      return;
+    }
     if (this.pick.kind === 'points') {
       // Rest positions: the axis does not depend on current moves.
       const p = sub(hit.point.toArray(), m.displacement(part));
@@ -613,7 +673,7 @@ export class App {
         this.stack.push(new SetPropsCommand(m, hit.kind === 'label' ? 'Move label' : 'Move label anchor',
           [{ kind: 'part', id, key: 'label', value: clone(now) }], [{ kind: 'part', id, key: 'label', value: start }]));
       } else if (ev.ctrlKey || ev.metaKey) this.selection.toggle(id);
-      else this.selection.set([id], id);
+      else { this.selection.set([id], id); this.editLabel(id, false); }
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
@@ -629,34 +689,19 @@ export class App {
       const hit = this.model && this.annotations.items.length ? this.annotations.hit(e.clientX, e.clientY) : null;
       el.style.cursor = hit ? (hit.kind === 'label' ? 'move' : 'crosshair') : '';
     });
-    // Double-click: edit the text in place.
+    // Double-click a label: edit its text in the Part tab.
     el.addEventListener('dblclick', (e) => {
       const hit = this.annotations.hit(e.clientX, e.clientY);
-      const m = this.model;
-      if (!hit || hit.kind !== 'label' || !m) return;
-      const p = /** @type {any} */ (m.partById.get(hit.item.partId));
-      const r = el.getBoundingClientRect(), vr = $('viewport').getBoundingClientRect();
-      const ta = /** @type {HTMLTextAreaElement} */ (h('textarea', { class: 'label-edit', rows: Math.max(1, hit.item.lines.length) }));
-      ta.value = p.label.text ?? p.name;
-      Object.assign(ta.style, { left: (r.left - vr.left + hit.item.x) + 'px', top: (r.top - vr.top + hit.item.y) + 'px', width: Math.max(140, hit.item.w + 30) + 'px' });
-      $('viewport').append(ta);
-      ta.focus();
-      ta.select();
-      let done = false;
-      const finish = (ok) => {
-        if (done) return;
-        done = true;
-        ta.remove();
-        const v = ta.value.replace(/\s+$/, '');
-        if (ok) this.change('Label text', [{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, text: v && v !== p.name ? v : null } }]);
-      };
-      ta.addEventListener('keydown', (ev) => {
-        ev.stopPropagation();
-        if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finish(true); }
-        if (ev.key === 'Escape') finish(false);
-      });
-      ta.addEventListener('blur', () => finish(true));
+      if (hit && hit.kind === 'label') this.editLabel(hit.item.partId, true);
     });
+  }
+
+  /** Show the label text box of a part in the Part tab. @param {string} id @param {boolean} selectAll */
+  editLabel(id, selectAll) {
+    if (!this.selection.has(id)) this.selection.set([id], id);
+    this._focusLabel = selectAll ? 'select' : 'show';
+    this.showTab('part', false);
+    this._schedulePanels(); // one refresh, after the selection change
   }
 
   // ------------------------------------------------------------ UI wiring
@@ -706,7 +751,13 @@ export class App {
         { label: 'Reset all colors', enabled: has, action: () => this.resetColors() },
       ] },
       { title: 'View', items: [
+        { label: 'View selector cube', key: 'Space', enabled: has, action: () => this.viewCube.toggle() },
         { label: 'Fit', key: 'F', enabled: has, action: () => $('btnFit').click() },
+        { label: 'Normal to face…', enabled: has, action: () => this.startPick('normal') },
+        { label: 'Perspective', checked: () => vo.projection === 'persp' && !vo.fixedScale, action: () => this.setViewOption({ projection: 'persp', fixedScale: false }) },
+        { label: 'Orthographic', checked: () => vo.projection === 'ortho' || vo.fixedScale, action: () => this.setViewOption({ projection: 'ortho' }) },
+        { label: 'Fixed image scale', checked: () => vo.fixedScale, action: () => this.setViewOption({ fixedScale: !vo.fixedScale, projection: 'ortho' }) },
+        '-',
         ...['Front', 'Back', 'Left', 'Right', 'Top', 'Bottom', 'Iso'].map((v) => ({ label: v + ' view', enabled: has, action: () => this.viewer.setView(/** @type {any} */ (v.toLowerCase())) })),
         '-',
         { label: 'Edges', key: 'E', checked: () => vo.edges, action: () => this.setViewOption({ edges: !vo.edges }) },
@@ -718,6 +769,9 @@ export class App {
         lm('off'), lm('all'), lm('marked'),
         '-',
         { label: 'Supersample (smoother)', checked: () => vo.supersample, action: () => this.setViewOption({ supersample: !vo.supersample }) },
+        { label: 'Small view cube', checked: () => !!this.viewCube.visible, action: () => this.setCubeVisible(!this.viewCube.visible) },
+        { label: 'Axis indicator', checked: () => this.annotations.showTriad, action: () => this.setTriad(!this.annotations.showTriad) },
+        { label: 'Show section planes', checked: () => vo.showPlanes, action: () => this.setViewOption({ showPlanes: !vo.showPlanes }) },
         { label: 'Theme: classic', checked: () => document.documentElement.dataset.theme === 'classic', action: () => this.applyTheme('classic') },
         { label: 'Theme: dark', checked: () => document.documentElement.dataset.theme === 'dark', action: () => this.applyTheme('dark') },
       ] },
@@ -745,13 +799,13 @@ export class App {
     this.showTab(readPref('tab') || 'part');
   }
 
-  /** @param {string} tab */
-  showTab(tab) {
+  /** @param {string} tab @param {boolean} [render] */
+  showTab(tab, render = true) {
     this.tab = tab;
     writePref('tab', tab);
     document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(/** @type {any} */ (t).dataset.tab === tab)));
     document.querySelectorAll('.tab-page').forEach((p) => { /** @type {HTMLElement} */ (p).hidden = p.id !== 'tab-' + tab; });
-    this._renderPanels();
+    if (render) this._renderPanels();
   }
 
   _wireToolbar() {
@@ -797,6 +851,12 @@ export class App {
     $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
   }
 
+  /** @param {boolean} on */
+  setCubeVisible(on) { this.viewCube.setVisible(on); writePref('viewCube', on ? '1' : '0'); this.viewCube.render(); this._schedulePanels(); }
+
+  /** @param {boolean} on */
+  setTriad(on) { this.annotations.showTriad = on; writePref('triad', on ? '1' : '0'); this.viewer.requestRender(); this._schedulePanels(); }
+
   _toggleGhost() {
     this.viewer.setGhost(!this.viewer.ghost);
     this._syncToolbar();
@@ -834,6 +894,7 @@ export class App {
       else if (ctrl && k === 'o') { $('fileInput').click(); e.preventDefault(); }
       else if (ctrl && k === 's') { if (this.model) this.sessionPanel.save(); e.preventDefault(); }
       else if (ctrl || e.altKey) return;
+      else if (e.key === ' ') { if (this.model) this.viewCube.toggle(); e.preventDefault(); }
       else if (k === 'p') this.capture.capture();
       else if (k === 'f') $('btnFit').click();
       else if (k === 'e') this.setViewOption({ edges: !this.viewer.options.edges });
@@ -843,7 +904,7 @@ export class App {
       else if (k === 'h') this.setVisible([...this.selection.ids], false);
       else if (k === 'i') this.isolate();
       else if (k === 'g') this._toggleGhost();
-      else if (e.key === 'Escape') { if (this.pick) this._cancelPick(); else this.selection.clear(); }
+      else if (e.key === 'Escape') { if (this.viewCube.big) this.viewCube.setBig(false); else if (this.pick) this._cancelPick(); else this.selection.clear(); }
     });
   }
 

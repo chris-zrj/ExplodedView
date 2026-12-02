@@ -26,14 +26,17 @@ export class GroupList {
       const le = this.app.liveEdit('Group color');
       // Picking a color also turns paint on.
       const mk = (x) => [{ kind: 'group', id: g.id, key: 'color', value: x }, { kind: 'group', id: g.id, key: 'paint', value: true }];
-      const col = colorField(g.color, { preview: (x) => le.preview(mk(x)), commit: (x) => le.commit(mk(x)), title: 'Group color' });
+      const col = colorField(g.color, { preview: (x) => le.preview(mk(x)), commit: (x) => le.commit(mk(x)), cancel: le.cancel, title: 'Group color (paints its parts)',
+        auto: { label: 'No group color (parts keep theirs)', color: '#a0a0a0', active: !g.paint,
+          pick: () => this.app.change('Unpaint group', [{ kind: 'group', id: g.id, key: 'paint', value: false }]) } });
       const name = h('span', { class: 'name', title: 'Click: select the parts. Double-click: rename.' }, g.name);
       name.addEventListener('click', () => this.app.selection.set(members));
       name.addEventListener('dblclick', () => {
         const v = prompt('Group name', g.name);
         if (v && v.trim()) this.app.change('Rename group', [{ kind: 'group', id: g.id, key: 'name', value: v.trim() }]);
       });
-      this.el.append(h('div', { class: 'grow-item' }, paint, col, name,
+      void paint;
+      this.el.append(h('div', { class: 'grow-item' }, col, name,
         h('span', { class: 'count' }, String(members.length)),
         h('button', { class: 'small', title: 'Remove the group (parts stay)', onclick: () => this.app.removeGroup(g.id) }, 'X')));
     }

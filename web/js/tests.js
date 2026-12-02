@@ -10,6 +10,8 @@ import { serializeSession, sessionToChanges } from './session.js';
 import { shotFileName } from './screenshot.js';
 import { featureEdges } from './edges.js';
 import { parseHex } from './ui/colorField.js';
+import { LINE_TYPES } from './partModel.js';
+import { regionPoints } from './viewCube.js';
 
 const results = [];
 function test(name, fn) {
@@ -440,6 +442,61 @@ test('session: old file without labels/section gets defaults', () => {
   m.apply(r.changes);
   assert(m.globals.labels.mode === 'all' && m.globals.labels.font === 'Tahoma', 'labels merge');
   assert(m.globals.section.planes.length === 3);
+});
+
+// ---- section positions, hatch, traces, view cube ------------------------------------------------
+test('section plane position: absolute, old 0..1 files, center default, grid', () => {
+  const m = makeModel();
+  near(m.planeAt(2, { at: 12.5 }), 12.5);
+  near(m.planeAt(0, { at: null }), m.center[0]);
+  near(m.planeAt(1, { pos: 0.5 }), m.center[1], 1e-9);
+  near(m.grid, 0.1);
+  m.units = 'in';
+  near(m.grid, 0.005);
+});
+test('hatch default varies between parts; part hatch wins', () => {
+  const m = makeModel();
+  m.apply([{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, hatch: { ...m.globals.section.hatch, on: true } } }]);
+  const [a, b] = [m.parts[0], m.parts[1]];
+  assert(m.hatchOf(a).on && m.hatchOf(a).angle === 45 && m.hatchOf(b).angle === 135, 'vary angle');
+  m.apply([{ kind: 'part', id: a.id, key: 'hatch', value: { type: 'ansi37', angle: 30, spacing: 2, color: '#ff0000', width: 2 } }]);
+  const h = m.hatchOf(a);
+  assert(h.type === 'ansi37' && h.angle === 30 && h.spacing === 2 && h.color === '#ff0000' && h.on, JSON.stringify(h));
+  m.apply([{ kind: 'part', id: a.id, key: 'hatch', value: { type: 'none', angle: 45, spacing: null, color: '#000000', width: 1 } }]);
+  assert(!m.hatchOf(a).on, 'none = no hatch');
+});
+test('trace line per part: default, show, hide', () => {
+  const m = makeModel();
+  const p = m.parts[0];
+  assert(m.traceShown(p));
+  m.apply([{ kind: 'global', id: '', key: 'traces', value: { ...m.globals.traces, show: false } }]);
+  assert(!m.traceShown(p));
+  m.apply([{ kind: 'part', id: p.id, key: 'trace', value: true }]);
+  assert(m.traceShown(p) && !m.traceShown(m.parts[1]));
+  m.apply([{ kind: 'part', id: p.id, key: 'visible', value: false }]);
+  assert(!m.traceShown(p), 'hidden part has no trace');
+});
+test('ASME Y14.2 line patterns (mm): phantom = long, short, short', () => {
+  assert(LINE_TYPES.phantom.pattern.length === 6 && LINE_TYPES.center.pattern.length === 4 && LINE_TYPES.hidden.pattern.length === 2);
+  assert(LINE_TYPES.phantom.pattern[0] > 5 * LINE_TYPES.phantom.pattern[2]);
+});
+test('view cube: 26 regions (6 faces, 12 edges, 8 corners) on the cube surface', () => {
+  let faces = 0, edges = 0, corners = 0;
+  for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) for (const c of [-1, 0, 1]) {
+    const k = [a, b, c];
+    const n = k.filter(Boolean).length;
+    if (!n) continue;
+    const pts = regionPoints(k);
+    if (n === 1) { faces++; assert(pts.length === 4); }
+    if (n === 2) { edges++; assert(pts.length === 4); }
+    if (n === 3) { corners++; assert(pts.length === 3); }
+    // Each point is on the cube surface and on the side of its key.
+    for (const p of pts) {
+      assert(Math.max(Math.abs(p.x), Math.abs(p.y), Math.abs(p.z)) <= 0.5 + 1e-9);
+      assert(p.x * a >= -1e-9 && p.y * b >= -1e-9 && p.z * c >= -1e-9, 'wrong side');
+    }
+  }
+  assert(faces === 6 && edges === 12 && corners === 8);
 });
 
 // ---- misc ----------------------------------------------------------------------------------

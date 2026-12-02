@@ -23,7 +23,7 @@ export class LabelPanel {
     const color = (label, key) => {
       const le = app.liveEdit(label);
       const mk = (x) => [{ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, [key]: x } }];
-      return colorField(st[key], { preview: (x) => le.preview(mk(x)), commit: (x) => le.commit(mk(x)) });
+      return colorField(st[key], { preview: (x) => le.preview(mk(x)), commit: (x) => le.commit(mk(x)), cancel: le.cancel });
     };
     const select = (key, opts, label) => {
       const s = /** @type {HTMLSelectElement} */ (h('select', {}, ...opts.map(([v, t]) => h('option', { value: v, selected: st[key] === v }, t))));
@@ -63,6 +63,10 @@ export class LabelPanel {
     bgOn.addEventListener('change', () => set('Label fill', { bgOn: bgOn.checked }));
     fsB.append(field('Fill', h('label', { class: 'inline' }, bgOn, 'On'), color('Label fill', 'bg')));
     fsB.append(field('Border', color('Label border', 'border')));
+    const bw = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, max: 8, step: 0.5, value: st.borderWidth ?? 1 }));
+    bw.addEventListener('change', () => set('Label border width', { borderWidth: Math.max(0, Math.min(8, Number(bw.value) || 0)) }));
+    bw.addEventListener('keydown', (e) => e.stopPropagation());
+    fsB.append(field('Line weight', bw, h('span', {}, 'px (0 = none)')));
     this.el.append(fsB);
 
     const fsL = h('fieldset', {}, h('legend', {}, 'Leader line'));
@@ -72,6 +76,6 @@ export class LabelPanel {
     fsL.append(field('Width', lw, h('span', {}, 'px')));
     fsL.append(field('End', select('end', [['dot', 'Dot'], ['arrow', 'Arrow'], ['none', 'None']], 'Leader end')));
     this.el.append(fsL);
-    this.el.append(h('div', { class: 'note' }, 'Per label (Part tab): text, size, show. In the 3D view: drag a label; select its part and drag the small square to move the anchor; double-click a label to edit the text.'));
+    this.el.append(h('div', { class: 'note' }, 'Click a label to edit its text in the Part tab. Drag a label to move it. Select its part and drag the small square to move the anchor.'));
   }
 }

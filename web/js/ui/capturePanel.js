@@ -21,7 +21,10 @@ export class CapturePanel {
     fs.append(field('Transparent', h('label', { class: 'inline' }, this.transparent, 'No background')));
     fs.append(field('Background', colorField(this.bgValue, { commit: (x) => { this.bgValue = x; } })));
     fs.append(field('Overlays', h('label', { class: 'inline', title: 'Axis arrows and trace lines' }, this.helpers, 'Arrows, traces')));
-    fs.append(field('', h('label', { class: 'inline', title: 'Callout labels (when labels are on)' }, this.labels, 'Labels')));
+    this.planes = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox' }));
+    fs.append(field('', h('label', { class: 'inline', title: 'Callout labels (when labels are on)' }, this.labels, 'Labels'),
+      h('label', { class: 'inline', title: 'Outlines of the section planes' }, this.planes, 'Section planes')));
+    fs.append(h('div', { class: 'note' }, 'The view cube and the axis indicator are never in screenshots.'));
     fs.append(h('div', { class: 'btn-row' },
       h('button', { class: 'primary', onclick: () => this.capture() }, 'Capture (P)'),
       h('button', { onclick: () => this.capture('download') }, 'Download PNG'),
@@ -45,7 +48,7 @@ export class CapturePanel {
     try {
       const res = await captureCanvas(app.viewer, {
         scale: Number(this.scale.value), transparent: this.transparent.checked,
-        background: this.bgValue, helpers: this.helpers.checked, labels: this.labels.checked,
+        background: this.bgValue, helpers: this.helpers.checked, labels: this.labels.checked, planes: this.planes.checked,
       }, app.annotations);
       const time = new Date();
       /** @type {Shot} */
@@ -63,7 +66,8 @@ export class CapturePanel {
 
   renderStrip() {
     const list = $('thumbList');
-    $('thumbs').hidden = this.shots.length === 0;
+    // The strip is always there, so the 3D view keeps its size (same framing for every shot).
+    $('shotCount').textContent = this.shots.length ? `(${this.shots.length})` : '';
     list.replaceChildren(...this.shots.map((s, i) => h('div', { class: 'thumb', title: s.name },
       h('img', { src: s.url, alt: s.name }),
       h('span', { class: 'dim' }, `${s.width}x${s.height}`),
@@ -72,6 +76,8 @@ export class CapturePanel {
         h('button', { title: 'Copy to clipboard', onclick: () => copyPng(s.blob).then(() => this.app.status('Copied.'), (e) => this.app.status(e.message)) }, 'Copy'),
         h('button', { title: 'Restore this camera view', onclick: () => this.app.viewer.setCameraState(s.camera) }, 'View'),
         h('button', { title: 'Delete', onclick: () => { URL.revokeObjectURL(s.url); this.shots.splice(i, 1); this.renderStrip(); } }, 'X')))));
+    if (!this.shots.length) list.append(h('div', { class: 'note shots-empty' }, 'No screenshots yet. Capture (P) puts them here. Hover a picture: Save, Copy, View (camera), X (delete).'));
+    $('btnZip').disabled = $('btnClearShots').disabled = !this.shots.length;
     list.scrollLeft = list.scrollWidth;
   }
 

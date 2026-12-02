@@ -26,7 +26,9 @@ export function captureCanvas(viewer, opt, annotations = null) {
   const canvas = r.domElement;
   const oldRatio = r.getPixelRatio();
   const cssW = canvas.clientWidth, cssH = canvas.clientHeight;
-  const baseW = canvas.width, baseH = canvas.height;
+  // Base size: CSS size x device ratio (without supersampling), so sizes do not change with it.
+  const base = viewer.basePixelRatio();
+  const baseW = Math.round(cssW * base), baseH = Math.round(cssH * base);
   const want = { w: Math.round(baseW * opt.scale), h: Math.round(baseH * opt.scale) };
   const oldBg = viewer.scene.background;
   const oldHelpers = viewer.helperRoot.visible;
@@ -51,7 +53,9 @@ export function captureCanvas(viewer, opt, annotations = null) {
     } else {
       viewer.scene.background = viewer.background.clone().set(opt.background);
     }
-    viewer.helperRoot.visible = opt.helpers && viewer.options.helpers !== false;
+    viewer.helperRoot.visible = opt.helpers !== false;
+    viewer.planeRoot.visible = !!opt.planes;
+    viewer.setHatchScale(want.w / Math.max(1, cssW));
     viewer.render();
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
     if (width !== want.w || height !== want.h) clamped = true;
@@ -75,6 +79,8 @@ export function captureCanvas(viewer, opt, annotations = null) {
   function restore() {
     viewer.scene.background = oldBg;
     viewer.helperRoot.visible = oldHelpers;
+    viewer.planeRoot.visible = true;
+    viewer.setHatchScale(null);
     r.setClearColor(0x000000, oldClear);
     r.setPixelRatio(oldRatio);
     r.setSize(cssW, cssH, false);

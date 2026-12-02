@@ -65,29 +65,62 @@ Other options:
    model** empties the window. **File > Reset session** undoes all edits in one
    step (Ctrl+Z brings them back).
 
-Keys: Ctrl+O open, Ctrl+S save session, Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo,
+Keys: Space view cube, Ctrl+O open, Ctrl+S save session, Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo,
 P capture, F fit, E edges, L labels, S section on/off, H hide, Shift+H show all,
 I isolate, G ghost others, Ctrl+A select all, Esc clear the selection or stop an
 axis pick. Double-click a name in the list to rename it.
 
-Colors: every color field has a swatch (system picker) and a hex field. Type
-`#FF8800`, `FF8800` or `#F80` and push Enter.
+Colors: every color button opens a drop-down: **Automatic** (where it applies),
+standard colors (also steel, aluminum, brass, copper...), your recent colors, a
+**Hex** box (`#FF8800`, `FF8800` or `#F80`, then Enter) and **More colors…**
+(system picker). Move the pointer over a color to see it at once; click to keep
+it; Esc goes back.
+
+Camera: **Space** opens the view selector cube (6 faces, 12 edges, 8 corners). A
+small cube is also in the top-right corner. The views use the **model
+orientation** (View tab): pick the up axis, or turn the model to the view you
+want as Front and click **Front = this view**. Then Iso, Top, etc. are exact for
+that model. **View > Normal to face** looks straight at a face you click.
+**Perspective / Orthographic** is in the View menu and tab. The axis indicator
+(bottom left) and the cube are never in screenshots.
+
+Fixed image scale (View tab > Image scale): the view becomes orthographic and the
+zoom is locked to a drawing scale (for example 1 : 2 at 300 dpi). Every model you
+open gets the same scale, so images from different assemblies match.
+**From current view** takes the scale you see now. Capture at 2x gives twice the
+pixels per mm.
 
 Labels: turn them on with the **Labels** button (L) or mark single parts in the
-Part tab. Drag a label to move it. Select its part, then drag the small square at
-the end of the leader to put the anchor on another point of the part.
-Double-click a label to edit the text (Shift+Enter: new line). The Labels tab sets
-the font, size, colors, box style (box, underline, text only) and the leader
-(color, width, end: dot, arrow, none).
+Part tab. Click a label: its text box opens in the Part tab, and the label
+changes while you type (Enter: new line). Drag a label to move it. Select its
+part, then drag the small square at the end of the leader to put the anchor on
+another point of the part. The Labels tab sets the font, size, colors, box style
+(box, underline, text only), box line weight and the leader (color, width, end:
+dot, arrow, none).
+
+Trace lines (View tab): ASME Y14.2 line types (phantom, center, hidden,
+continuous), weight thin 0.35 mm or thick 0.7 mm, dash size. Parts of a line
+behind a solid part are hidden, or drawn as a hidden line. Each part can show or
+hide its own trace line (Part tab > Trace line).
 
 Groups: a group moves as one unit. Pick a group color (or tick its box in the
 Groups list) to paint only its parts. The other parts keep their colors in every
 color mode.
 
-Section: up to three planes (X, Y, Z). **Slice** removes the side of each
+Section: up to three planes (X, Y, Z). Positions are in model units on a 0.1 mm
+grid; **Origin** puts a plane at 0, **Center** at the model center, **Look at**
+looks straight at it. The active planes show as colored outlines (not in
+screenshots unless you tick it in Output). **Slice** removes the side of each
 plane. **Cutaway** removes only the corner where all planes cut. **Solid caps**
-fill the cut faces. "Cut selected only" makes a cutaway of some parts and keeps
-the others whole. Trace lines and labels of cut-away regions are hidden too.
+fill the cut faces. **Hatch**: ANSI31 (iron, general), ANSI32 (steel), ANSI33
+(bronze, brass), ANSI37 (lead, rubber), ANSI38 (aluminum), with angle, spacing,
+line width and color. The default can vary angle and spacing between parts, as on
+a drawing; each part can have its own hatch (Part tab > Section). "Cut selected
+only" makes a cutaway of some parts and keeps the others whole. Trace lines and
+labels in cut-away regions are hidden too.
+
+Screenshots go to the **Screenshots** strip under the 3D view (always there, so
+the view does not change size between shots).
 
 ## Features
 
@@ -125,7 +158,8 @@ web/js/stepLoader.worker.js STEP reader (classic worker, occt-import-js)
 web/js/heartbeat.worker.js  heartbeat to run.py every 2 s
 web/js/geomMath.js          PCA, rigid match, ray/line math (pure functions)
 web/js/edges.js             B-rep feature edges (pure function)
-web/js/annotations.js       callout labels (2D layer, also in screenshots)
+web/js/annotations.js       callout labels (2D layer, also in screenshots) and axis indicator
+web/js/viewCube.js          view selector cube (26 views, own canvas)
 web/js/partModel.js         assembly model: parts, groups, axes, colors (no DOM)
 web/js/axisDrag.js          axis-drag math and pointer handling
 web/js/commands.js          command stack (undo/redo)
@@ -133,7 +167,7 @@ web/js/session.js           session JSON save/load
 web/js/scene.js             three.js viewer
 web/js/screenshot.js        PNG capture, clipboard, ZIP, WebM
 web/js/selection.js         selection state
-web/js/ui/*.js              menu bar, tabs, tree, panels, color field (swatch + hex)
+web/js/ui/*.js              menu bar, tabs, tree, panels, color drop-down
 web/icon.png, web/icon.ico  app icon (made by tools/make_icon.py)
 run.pyw                     start with no console (Windows: double-click)
 web/js/main.js              app wiring
@@ -163,16 +197,21 @@ file hash is not the same as the committed copy.
 
 ## Tests
 
-- `python run.py --tests` runs 38 unit tests in the browser: axis-drag math,
+- `python run.py --tests` runs 43 unit tests in the browser: axis-drag math,
   PCA and snap, rigid match (repeated parts), B-rep edges, hex colors, painted
   groups, label rules, command stack, reset session, session JSON round trip
-  (also old files), groups, reset, explode, file names.
-- `tools/e2e_check.py` runs 39 checks in headless Chrome with the real UI: load
+  (also old files), plane positions and grid, hatch defaults, per-part traces,
+  ASME patterns, view cube regions, groups, reset, explode, file names.
+- `tools/e2e_check.py` runs 54 checks in headless Chrome with the real UI: load
   by drop, bad file error, mouse drag on the axis (GPU pick), reset one/all,
-  opacity, hex input, painted group, color modes, undo/redo, label drag, anchor
-  drag, label text edit, labels in the PNG, 2x size, alpha channel, ZIP, P key,
-  section caps, pick on a cap, clipped traces, cut selected only, reset/load
-  session, WebM, cancel load, close model, 201-part load. 39 of 39 passed.
+  opacity, color drop-down (preview, Esc, hex, Automatic), painted group, color
+  modes, undo/redo, label drag, anchor drag, label text in the panel (live),
+  label line weight, labels in the PNG, 2x size, alpha channel, ZIP, P key,
+  section caps, pick on a cap, clipped traces, per-part traces, phantom pattern,
+  grid snap, Origin, per-part hatch, plane outline, Space cube, cube click, model
+  frame, Normal to, orthographic, fixed scale (3.78 px/mm at 1:1 96 dpi), cut
+  selected only, reset/load session, WebM, cancel load, close model, 201-part
+  load. 54 of 54 passed.
 - `run.py` with Chrome `--app` under Xvfb: window closed → server stopped in
   9.7 s (window killed, heartbeat timeout) and 3.5 s (normal close). A page
   reload does not stop the server.
@@ -200,6 +239,13 @@ file hash is not the same as the committed copy.
 - Edges come from the B-rep faces in the file. A body with no face data (rare)
   uses an angle rule (35°).
 - Silhouette lines (outline of round parts) are not drawn; only B-rep edges.
+- Trace line dash lengths are in screen pixels (96 dpi = 1 mm per 3.78 px; use
+  "Dash size" for print). In perspective the dash length is exact only at the
+  orbit center.
+- Hatch spacing is in model units on the cap (like a real section), the line
+  width in pixels. ANSI33/38 dashes are close to, not exactly, the AutoCAD
+  pattern files.
+- Fixed scale needs the orthographic view; the wheel zoom is off while it is on.
 - The Windows shortcut and `run.pyw` were not tested on Windows (no Windows
   machine here). The Linux shortcut and the no-console mode were tested.
 - Labels are always on top of the model (no hiding behind parts). A label whose
@@ -266,3 +312,14 @@ file hash is not the same as the committed copy.
 16. **Undoable settings.** Labels style, section and traces are model settings:
     they are in undo/redo and in the session file. Edges, supersample, theme and
     mesh quality are view preferences, kept for the next start.
+17. **Line patterns in the shader.** The fat-line shader has one dash/gap. We
+    change its fragment code to a 6-step pattern (long, gap, short, gap, short,
+    gap) and set the dash scale each frame to pixels per model unit, so dash
+    lengths stay the same on screen. A second pass with depth test "greater"
+    draws the hidden parts of the lines.
+18. **Hatch in the cap shader.** Lines are made in the fragment shader from the
+    position on the plane; fwidth() keeps the width in pixels and smooth.
+19. **Orthographic zoom = pixels per unit.** The ortho frustum is the canvas
+    size in CSS pixels, so camera zoom is exactly CSS pixels per model unit. A
+    fixed scale sets zoom = image pixels per unit / device ratio.
+20. **View cube and triad on their own canvases**, so screenshots never include them.

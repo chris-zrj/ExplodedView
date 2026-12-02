@@ -1,18 +1,22 @@
-// three.js viewer: meshes, camera, picking, edges, sections, helpers. Reads the model, does not change it.
+// three.js viewer: meshes, cameras, picking, edges, sections, helpers. Reads the model, does not change it.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { featureEdges } from './edges.js';
+import { LINE_TYPES } from './partModel.js';
 
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 /** @typedef {import('./partModel.js').Part} Part */
 
 const AXIS_COLOR = 0xff8c00;
+const PLANE_COLORS = [0xd03030, 0x20a040, 0x3060e0];
 const HIGHLIGHT = new THREE.Color(0x3060ff);
 const BLACK = new THREE.Color(0);
 const PICK_LAYER = 1;
+const PX_PER_MM = 96 / 25.4; // line patterns: mm on paper at 96 dpi
+const HATCH_CODE = { none: 0, ansi31: 1, ansi32: 2, ansi33: 3, ansi37: 4, ansi38: 5 };
 
 export class Viewer extends EventTarget {
   /** @param {HTMLElement} container */
@@ -29,25 +33,28 @@ export class Viewer extends EventTarget {
     this.background = new THREE.Color(0xe8e8e8);
     this.scene.background = this.background;
 
-    // CAD convention: Z is up.
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 10000);
-    this.camera.up.set(0, 0, 1);
-    this.camera.position.set(300, -300, 300);
-    this.scene.add(this.camera);
+    // Two cameras: perspective and orthographic (frustum in CSS pixels, zoom = pixels per model unit).
+    this.perspCam = new THREE.PerspectiveCamera(35, 1, 0.1, 10000);
+    this.orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+    for (const c of [this.perspCam, this.orthoCam]) { c.up.set(0, 0, 1); c.position.set(300, -300, 300); }
+    /** @type {THREE.PerspectiveCamera|THREE.OrthographicCamera} */ this.camera = this.perspCam;
+    this.scene.add(this.perspCam, this.orthoCam);
 
     // Lights: sky light plus a head light that follows the camera.
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x50565e, 1.7));
+    this.lightRig = new THREE.Group();
     const head = new THREE.DirectionalLight(0xffffff, 1.5);
     head.position.set(0.4, 0.6, 1);
-    this.camera.add(head);
     const fill = new THREE.DirectionalLight(0xffffff, 0.45);
     fill.position.set(-1, -0.3, -0.5);
-    this.camera.add(fill);
+    this.lightRig.add(head, fill, head.target, fill.target);
+    this.camera.add(this.lightRig);
 
     this.modelRoot = new THREE.Group();
     this.capRoot = new THREE.Group(); // section caps
     this.helperRoot = new THREE.Group(); // axis arrows and trace lines
-    this.scene.add(this.modelRoot, this.capRoot, this.helperRoot);
+    this.planeRoot = new THREE.Group(); // visible section planes (view aid)
+    this.scene.add(this.modelRoot, this.capRoot, this.helperRoot, this.planeRoot);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = false;
@@ -64,7 +71,12 @@ export class Viewer extends EventTarget {
     this.primary = null;
     this.ghost = false;
     // View options (not part of the model). edgeWidth in CSS pixels.
-    this.options = { edges: false, tangentEdges: true, edgeWidth: 1.1, edgeColor: '#1a1a1a', helpers: true, supersample: false };
+    this.options = {
+      edges: false, tangentEdges: true, edgeWidth: 1.1, edgeColor: '#1a1a1a', helpers: true, supersample: false,
+      projection: 'persp', showPlanes: true,
+      // Fixed image scale: output pixels per model unit at capture scale 1 (orthographic only).
+      fixedScale: false, scaleA: 1, scaleB: 1, dpi: 96,
+    };
 
     // Edge materials: [cut?][faint?]
     this.edgeMats = [[this._lineMat(), this._lineMat()], [this._lineMat(), this._lineMat()]];
@@ -85,13 +97,15 @@ export class Viewer extends EventTarget {
     this.capGeom = new THREE.PlaneGeometry(1, 1);
     /** @type {Map<string, {cap: THREE.Mesh, back: THREE.Mesh, front: THREE.Mesh, pickMat: THREE.MeshBasicMaterial}>} */
     this.caps = new Map();
+    this.planeVis = this.planes.map((_, i) => this._makePlaneVisual(i));
 
-    // Trace lines: [cut parts, other parts].
-    this.traces = [0, 1].map(() => {
-      const l = new LineSegments2(new LineSegmentsGeometry(), this._lineMat());
+    // Trace lines: [cut parts, other parts] x [visible part, hidden part].
+    this.traces = [0, 1, 2, 3].map((i) => {
+      const l = new LineSegments2(new LineSegmentsGeometry(), this._patternMat());
       l.frustumCulled = false;
-      l.renderOrder = 5;
+      l.renderOrder = i >= 2 ? 4 : 5;
       l.visible = false;
+      l.raycast = () => {};
       this.helperRoot.add(l);
       return l;
     });
@@ -126,22 +140,58 @@ export class Viewer extends EventTarget {
   /** @returns {LineMaterial} */
   _lineMat() {
     const m = new LineMaterial({ color: 0x1a1a1a, linewidth: 1, worldUnits: false });
-    m.resolution.set(this.container.clientWidth || 1, this.container.clientHeight || 1);
+    const c = this.renderer.domElement;
+    m.resolution.set(c.clientWidth || 1, c.clientHeight || 1);
     this.lineMats.push(m);
+    return m;
+  }
+
+  /**
+   * Fat-line material with a dash pattern (up to 3 dash/gap pairs) in screen pixels.
+   * The LineMaterial shader has one dash/gap; we replace that test with a pattern.
+   */
+  _patternMat() {
+    const m = this._lineMat();
+    m.dashed = true;
+    m.uniforms.dashPat = { value: [1e6, 0, 0, 0, 0, 0] };
+    m.uniforms.dashTotal = { value: 1e6 };
+    m.fragmentShader = m.fragmentShader
+      .replace('uniform float gapSize;', 'uniform float gapSize;\n\t\t\tuniform float dashPat[6];\n\t\t\tuniform float dashTotal;')
+      .replace(/if \( mod\( vLineDistance \+ dashOffset, dashSize \+ gapSize \) > dashSize \) discard;[^\n]*/,
+        `{ float dd = mod( vLineDistance + dashOffset, dashTotal ); float acc = 0.0; float keep = 0.0;
+          for ( int i = 0; i < 6; i ++ ) { acc += dashPat[ i ]; if ( dd < acc ) { keep = ( i - 2 * ( i / 2 ) == 0 ) ? 1.0 : 0.0; break; } }
+          if ( keep < 0.5 ) discard; }`);
     return m;
   }
 
   requestRender() { this._dirty = true; }
 
   render() {
+    this._updatePatternScale();
     this.renderer.render(this.scene, this.camera);
     this.dispatchEvent(new Event('render'));
   }
 
+  /** World units per CSS pixel at the orbit center. */
+  worldPerPx() {
+    const h = Math.max(1, this.renderer.domElement.clientHeight);
+    if (this.camera === this.orthoCam) return 1 / this.orthoCam.zoom;
+    const d = this.camera.position.distanceTo(this.controls.target);
+    return (2 * Math.tan(THREE.MathUtils.degToRad(this.perspCam.fov) / 2) * d) / h;
+  }
+
+  /** Dash patterns are in pixels: line distance (world) x dashScale = pixels. */
+  _updatePatternScale() {
+    const k = 1 / Math.max(1e-12, this.worldPerPx());
+    for (const t of this.traces) /** @type {any} */ (t.material).dashScale = k;
+  }
+
+  /** Device pixel ratio without supersampling (base for screenshot sizes). */
+  basePixelRatio() { return Math.min(window.devicePixelRatio || 1, 2); }
+
   _pixelRatio() {
-    const dpr = window.devicePixelRatio || 1;
-    if (!this.options.supersample) return Math.min(dpr, 2);
-    // Supersampling: 2x the device ratio, but max 4096 px wide.
+    const dpr = this.basePixelRatio();
+    if (!this.options.supersample) return dpr;
     const w = Math.max(1, this.renderer.domElement.clientWidth);
     return Math.max(dpr, Math.min(dpr * 2, 4096 / w));
   }
@@ -152,8 +202,10 @@ export class Viewer extends EventTarget {
     const w = Math.max(1, c.clientWidth || this.container.clientWidth), h = Math.max(1, c.clientHeight || this.container.clientHeight);
     this.renderer.setPixelRatio(this._pixelRatio());
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.perspCam.aspect = w / h;
+    this.perspCam.updateProjectionMatrix();
+    Object.assign(this.orthoCam, { left: -w / 2, right: w / 2, top: h / 2, bottom: -h / 2 });
+    this.orthoCam.updateProjectionMatrix();
     // Fat lines: width in CSS pixels, so the resolution is the CSS size.
     for (const m of this.lineMats) m.resolution.set(w, h);
     this.dispatchEvent(new Event('resize'));
@@ -166,6 +218,200 @@ export class Viewer extends EventTarget {
     this.requestRender();
   }
 
+  // ---------------------------------------------------------------- camera projection, frame, scale
+
+  /** Output pixels per model unit when the scale is fixed (scaleA : scaleB at dpi). */
+  fixedPxPerUnit() {
+    const o = this.options;
+    const u = this.model ? this.model.units.split(' ')[0] : 'mm';
+    const mmPerUnit = { mm: 1, cm: 10, m: 1000, in: 25.4, ft: 304.8 }[u] || 1;
+    return (o.dpi / 25.4) * mmPerUnit * (o.scaleA / Math.max(1e-9, o.scaleB));
+  }
+
+  /** Perspective or orthographic. The view stays the same size at the orbit center. @param {'persp'|'ortho'} type */
+  setProjection(type) {
+    const want = type === 'ortho' || this.options.fixedScale ? this.orthoCam : this.perspCam;
+    this.options.projection = want === this.orthoCam ? 'ortho' : 'persp';
+    if (want !== this.camera) {
+      const old = this.camera;
+      const wpp = this.worldPerPx();
+      const target = this.controls.target;
+      const dir = old.position.clone().sub(target).normalize();
+      want.up.copy(old.up);
+      if (want === this.orthoCam) {
+        this.orthoCam.zoom = 1 / wpp;
+        const R = this.model ? this.model.radius : 100;
+        this.orthoCam.position.copy(target).addScaledVector(dir, R * 6);
+        this.orthoCam.near = R * 0.5;
+        this.orthoCam.far = R * 14;
+      } else {
+        const h = Math.max(1, this.renderer.domElement.clientHeight);
+        const d = (wpp * h) / (2 * Math.tan(THREE.MathUtils.degToRad(this.perspCam.fov) / 2));
+        this.perspCam.position.copy(target).addScaledVector(dir, d);
+        const R = this.model ? this.model.radius : 100;
+        this.perspCam.near = Math.max(d - R * 4, R * 0.002);
+        this.perspCam.far = d + R * 8;
+      }
+      want.updateProjectionMatrix();
+      old.remove(this.lightRig);
+      want.add(this.lightRig);
+      this.camera = want;
+      this.controls.object = want;
+      this.controls.update();
+    }
+    this._applyFixedScale();
+    this.requestRender();
+  }
+
+  /** Fixed scale: lock the ortho zoom (CSS px per unit = output px per unit / base ratio). */
+  _applyFixedScale() {
+    const lock = this.options.fixedScale && this.camera === this.orthoCam;
+    this.controls.enableZoom = !lock;
+    if (lock) {
+      this.orthoCam.zoom = this.fixedPxPerUnit() / this.basePixelRatio();
+      this.orthoCam.updateProjectionMatrix();
+    }
+  }
+
+  /** @param {Partial<typeof this.options>} o */
+  setOptions(o) {
+    const ss = this.options.supersample;
+    Object.assign(this.options, o);
+    if (ss !== this.options.supersample) this._resize();
+    if ('projection' in o || 'fixedScale' in o || 'scaleA' in o || 'scaleB' in o || 'dpi' in o) this.setProjection(this.options.projection);
+    this.updateAll();
+  }
+
+  /** Model frame (from model.globals.viewFrame): R, U, F unit vectors. */
+  frame() {
+    const f = this.model ? this.model.globals.viewFrame : { up: [0, 0, 1], front: [0, -1, 0] };
+    const U = new THREE.Vector3(...f.up).normalize();
+    const F = new THREE.Vector3(...f.front).normalize();
+    const R = new THREE.Vector3().crossVectors(U, F).normalize();
+    return { R, U, F };
+  }
+
+  /** Set the camera up to the frame up (OrbitControls keeps its own rotation from up to +Y). */
+  _applyFrameUp() {
+    const { U } = this.frame();
+    if (this.camera.up.distanceTo(U) < 1e-9) return;
+    this.perspCam.up.copy(U);
+    this.orthoCam.up.copy(U);
+    const c = /** @type {any} */ (this.controls);
+    if (c._quat) {
+      c._quat.setFromUnitVectors(U, new THREE.Vector3(0, 1, 0));
+      c._quatInverse.copy(c._quat).invert();
+    }
+    this.controls.update();
+  }
+
+  /** Fit the camera to parts (all visible parts if no ids). @param {string[]|null} [ids] */
+  fit(ids = null) {
+    const sphere = this._bounds(ids);
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    if (dir.lengthSq() < 1e-12) dir.set(1, -1, 1).normalize();
+    this._frame(sphere, dir);
+  }
+
+  /** @param {string[]|null} ids */
+  _bounds(ids) {
+    const box = new THREE.Box3();
+    const use = ids && ids.length ? ids.map((i) => this.meshes.get(i)).filter(Boolean) : [...this.meshes.values()].filter((m) => m.visible);
+    for (const m of use) box.expandByObject(/** @type {THREE.Object3D} */ (m), false);
+    if (box.isEmpty()) box.set(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+    return box.getBoundingSphere(new THREE.Sphere());
+  }
+
+  /** @param {THREE.Sphere} sphere @param {THREE.Vector3} dir from the target toward the camera */
+  _frame(sphere, dir) {
+    const c = this.renderer.domElement;
+    const w = Math.max(1, c.clientWidth), h = Math.max(1, c.clientHeight);
+    const R = Math.max(sphere.radius, this.model ? this.model.radius : 1);
+    this.controls.target.copy(sphere.center);
+    if (this.camera === this.orthoCam) {
+      this.orthoCam.position.copy(sphere.center).addScaledVector(dir, R * 6);
+      this.orthoCam.near = R * 0.5;
+      this.orthoCam.far = R * 14;
+      this.orthoCam.zoom = Math.min(w, h) / (2 * sphere.radius * 1.08);
+      this._applyFixedScale();
+      this.orthoCam.updateProjectionMatrix();
+    } else {
+      const fov = THREE.MathUtils.degToRad(this.perspCam.fov);
+      const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * this.perspCam.aspect));
+      const dist = (sphere.radius / Math.sin(fit / 2)) * 1.05;
+      this.perspCam.position.copy(sphere.center).addScaledVector(dir, dist);
+      this.perspCam.near = Math.max(dist - R * 4, R * 0.002);
+      this.perspCam.far = dist + R * 8;
+      this.perspCam.updateProjectionMatrix();
+    }
+    this.controls.update();
+    this.requestRender();
+  }
+
+  /**
+   * Standard or cube view in the model frame.
+   * @param {string|number[]} v name ('front', 'top', 'iso', ...) or [r, u, f] weights of the frame axes
+   */
+  setView(v) {
+    const names = {
+      front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0],
+      top: [0, 1, 0], bottom: [0, -1, 0], iso: [1, 1, 1],
+    };
+    const w = typeof v === 'string' ? (names[v] || names.iso) : v;
+    this._applyFrameUp();
+    const { R, U, F } = this.frame();
+    const d = new THREE.Vector3().addScaledVector(R, w[0]).addScaledVector(U, w[1]).addScaledVector(F, w[2]).normalize();
+    // Straight along up: tilt a very small amount to the front, so screen-up is the back.
+    if (Math.abs(d.dot(U)) > 0.99999) d.addScaledVector(F, 1e-4).normalize();
+    this._frame(this._bounds(null), d);
+  }
+
+  /** Look straight at a direction (Normal To). @param {number[]} n */
+  lookAlong(n) {
+    const d = new THREE.Vector3(...n).normalize();
+    // Keep the side that faces the camera now.
+    if (d.dot(this.camera.position.clone().sub(this.controls.target)) < 0) d.negate();
+    this._applyFrameUp();
+    const { U, F } = this.frame();
+    if (Math.abs(d.dot(U)) > 0.99999) d.addScaledVector(F, 1e-4).normalize();
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    this.camera.position.copy(this.controls.target).addScaledVector(d, dist);
+    this.controls.update();
+    this.requestRender();
+  }
+
+  /** Direction from the target to the camera. */
+  viewDir() { return this.camera.position.clone().sub(this.controls.target).normalize(); }
+
+  getCameraState() {
+    return {
+      projection: this.camera === this.orthoCam ? 'ortho' : 'persp',
+      position: this.camera.position.toArray(),
+      target: this.controls.target.toArray(),
+      up: this.camera.up.toArray(),
+      near: this.camera.near, far: this.camera.far,
+      zoom: this.orthoCam.zoom,
+    };
+  }
+
+  /** @param {any} s */
+  setCameraState(s) {
+    if (!s) return;
+    if (s.projection && s.projection !== (this.camera === this.orthoCam ? 'ortho' : 'persp') && !this.options.fixedScale) {
+      this.options.projection = s.projection;
+      this.setProjection(s.projection);
+    }
+    this.camera.position.fromArray(s.position);
+    this.controls.target.fromArray(s.target);
+    if (s.near) this.camera.near = s.near;
+    if (s.far) this.camera.far = s.far;
+    if (this.camera === this.orthoCam && s.zoom) this.orthoCam.zoom = s.zoom;
+    this._applyFixedScale();
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+    this.requestRender();
+  }
+
   // ---------------------------------------------------------------- model
 
   /** Remove the old model and free GPU memory. */
@@ -173,7 +419,6 @@ export class Viewer extends EventTarget {
     for (const m of this.meshes.values()) {
       /** @type {THREE.Material} */ (m.material).dispose();
       m.userData.pickMat.dispose();
-      m.userData.mainMat?.dispose();
     }
     for (const g of this.geometries) g.dispose();
     for (const g of this.edgeGeoms.values()) g.dispose();
@@ -188,6 +433,8 @@ export class Viewer extends EventTarget {
     this.primary = null;
     this._clearAxisHelpers();
     for (const t of this.traces) t.visible = false;
+    for (const p of this.planeVis) p.visible = false;
+    this.activePlanes.length = 0;
     this.model = null;
     this.requestRender();
   }
@@ -235,11 +482,13 @@ export class Viewer extends EventTarget {
   /** Update everything (after global changes). */
   updateAll() {
     if (!this.model) return;
+    this._applyFrameUp();
     this._updateSection();
     this._updateLineStyles();
     for (const p of this.model.parts) this._updatePart(p);
     this._updateHelpers();
     this._updateCaps();
+    this._updatePlanes();
     this.requestRender();
   }
 
@@ -334,21 +583,31 @@ export class Viewer extends EventTarget {
       m.needsUpdate = true;
     }
     const t = this.model ? this.model.globals.traces : null;
-    if (t) {
-      this.traces.forEach((line, i) => {
-        const m = /** @type {LineMaterial} */ (line.material);
-        m.color.set(t.color);
-        m.linewidth = t.width;
-        m.dashed = !!t.dashed;
-        m.dashSize = (this.model?.radius || 1) * 0.025;
-        m.gapSize = (this.model?.radius || 1) * 0.018;
-        m.depthTest = false;
-        m.transparent = true;
-        m.clippingPlanes = i === 0 ? this.activePlanes : null;
-        m.clipIntersection = this.cutaway;
-        m.needsUpdate = true;
-      });
-    }
+    if (!t) return;
+    // Lines 0, 1: the visible part (depth tested unless behind = 'show').
+    // Lines 2, 3: the part behind solids, in hidden-line style (behind = 'hidden').
+    const main = (LINE_TYPES[t.type] || LINE_TYPES.phantom).pattern;
+    const hid = LINE_TYPES.hidden.pattern;
+    this.traces.forEach((line, i) => {
+      const m = /** @type {any} */ (line.material);
+      const hiddenPass = i >= 2;
+      const pat = (hiddenPass ? hid : main).map((mm) => mm * PX_PER_MM * (t.scale || 1));
+      const arr = [0, 0, 0, 0, 0, 0];
+      pat.forEach((v, k) => { arr[k] = v; });
+      if (!pat.length) arr[0] = 1e9;
+      m.uniforms.dashPat.value = arr;
+      m.uniforms.dashTotal.value = arr.reduce((a, b) => a + b, 0);
+      m.color.set(t.color);
+      m.linewidth = hiddenPass ? Math.max(0.5, t.width * 0.8) : t.width;
+      m.transparent = true;
+      m.opacity = hiddenPass ? 0.55 : 1;
+      m.depthTest = t.behind !== 'show';
+      m.depthFunc = hiddenPass ? THREE.GreaterDepth : THREE.LessEqualDepth;
+      m.depthWrite = false;
+      m.clippingPlanes = i % 2 === 0 ? this.activePlanes : null;
+      m.clipIntersection = this.cutaway;
+      m.needsUpdate = true;
+    });
   }
 
   // ---------------------------------------------------------------- section planes and caps
@@ -363,7 +622,7 @@ export class Viewer extends EventTarget {
     s.planes.forEach((ps, i) => {
       const pl = this.planes[i];
       const k = { x: 0, y: 1, z: 2 }[ps.axis] ?? i;
-      const v = sectionCoord(model, k, ps.pos);
+      const v = model.planeAt(k, ps);
       // Default: keep the side below the plane. flip: keep the side above.
       const n = new THREE.Vector3();
       n.setComponent(k, ps.flip ? 1 : -1);
@@ -384,6 +643,47 @@ export class Viewer extends EventTarget {
     return this.cutaway ? out.every(Boolean) : out.some(Boolean);
   }
 
+  /** Outline and light fill of a section plane (a view aid). @param {number} i */
+  _makePlaneVisual(i) {
+    const g = new THREE.Group();
+    const fill = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+      color: PLANE_COLORS[i], transparent: true, opacity: 0.035, side: THREE.DoubleSide, depthWrite: false,
+    }));
+    const lg = new LineSegmentsGeometry();
+    lg.setPositions([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0, -0.5, 0.5, 0, -0.5, -0.5, 0]);
+    const lm = this._lineMat();
+    lm.color.set(PLANE_COLORS[i]);
+    lm.linewidth = 1.5;
+    lm.transparent = true;
+    lm.opacity = 0.9;
+    const line = new LineSegments2(lg, lm);
+    for (const o of [fill, line]) { o.raycast = () => {}; o.renderOrder = 30; }
+    g.add(fill, line);
+    g.visible = false;
+    this.planeRoot.add(g);
+    return g;
+  }
+
+  _updatePlanes() {
+    const model = this.model;
+    this.planeVis.forEach((g, i) => {
+      g.visible = !!model && this.options.showPlanes && this.activeIdx.includes(i);
+      if (!g.visible || !model) return;
+      const pl = this.planes[i];
+      const k = { x: 0, y: 1, z: 2 }[model.globals.section.planes[i].axis] ?? i;
+      const c = new THREE.Vector3(...model.center);
+      pl.projectPoint(c, g.position);
+      // Plane axes: the two other global axes; the outline is the model box on the plane (+6 %).
+      const a = [[1, 2], [0, 2], [0, 1]][k];
+      const ext = (j) => (model.bboxMax[j] - model.bboxMin[j]) * 1.06 + model.radius * 0.02;
+      const u = new THREE.Vector3(); u.setComponent(a[0], 1);
+      const v = new THREE.Vector3(); v.setComponent(a[1], 1);
+      const n = new THREE.Vector3().crossVectors(u, v);
+      g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, n));
+      g.scale.set(ext(a[0]), ext(a[1]), 1);
+    });
+  }
+
   /** Stencil caps: solid cut faces for opaque, cut, visible parts that touch a plane. */
   _updateCaps() {
     const model = this.model;
@@ -395,6 +695,7 @@ export class Viewer extends EventTarget {
         const mesh = this.meshes.get(p.id);
         if (!mesh || !p.visible || !this._isCut(p) || this._opacity(p) < 0.999) continue;
         box.copy(/** @type {THREE.Box3} */ (mesh.geometry.boundingBox)).applyMatrix4(mesh.matrixWorld);
+        const hatch = model.hatchOf(p);
         for (const i of this.activeIdx) {
           const pl = this.planes[i];
           if (!box.intersectsPlane(pl)) continue;
@@ -407,6 +708,17 @@ export class Viewer extends EventTarget {
           c.pickMat.clippingPlanes = this.capClip[i];
           capMat.emissive.copy(this.selected.has(p.id) ? HIGHLIGHT : BLACK);
           capMat.emissiveIntensity = this.selected.has(p.id) ? 0.35 : 0;
+          // Hatch: lines in the plane, in model units; line width in pixels.
+          const hu = capMat.userData.hatch;
+          const ax = { x: 0, y: 1, z: 2 }[model.globals.section.planes[i].axis] ?? i;
+          const a = [[1, 2], [0, 2], [0, 1]][ax];
+          hu.hType.value = hatch.on ? (HATCH_CODE[hatch.type] ?? 1) : 0;
+          hu.hAngle.value = THREE.MathUtils.degToRad(hatch.angle);
+          hu.hSpacing.value = Math.max(1e-6, hatch.spacing);
+          hu.hColor.value.set(hatch.color);
+          hu.hWidth.value = hatch.width * (this._hatchScale ?? this.renderer.getPixelRatio());
+          hu.hU.value.set(0, 0, 0).setComponent(a[0], 1);
+          hu.hV.value.set(0, 0, 0).setComponent(a[1], 1);
           // Big quad on the plane, at the model center.
           const ctr = new THREE.Vector3(...model.center);
           pl.projectPoint(ctr, c.cap.position);
@@ -434,11 +746,7 @@ export class Viewer extends EventTarget {
     const front = new THREE.Mesh(mesh.geometry, this.stencilMats[i][1]);
     back.raycast = front.raycast = () => {};
     mesh.add(back, front);
-    const capMat = new THREE.MeshStandardMaterial({
-      metalness: 0.05, roughness: 0.8, side: THREE.DoubleSide,
-      stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
-      stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
-    });
+    const capMat = makeCapMaterial();
     const cap = new THREE.Mesh(this.capGeom, capMat);
     cap.userData.partId = mesh.userData.partId;
     cap.layers.enable(PICK_LAYER);
@@ -458,6 +766,12 @@ export class Viewer extends EventTarget {
 
   // ---------------------------------------------------------------- selection and helpers
 
+  /** Hatch line width scale for screenshots (buffer px per CSS px); null = normal. @param {number|null} s */
+  setHatchScale(s) {
+    this._hatchScale = s;
+    this._updateCaps();
+  }
+
   /** @param {Iterable<string>} ids @param {string|null} primary */
   setSelection(ids, primary) {
     this.selected = new Set(ids);
@@ -468,18 +782,10 @@ export class Viewer extends EventTarget {
   /** @param {boolean} on */
   setGhost(on) { this.ghost = on; this.updateAll(); }
 
-  /** @param {Partial<typeof this.options>} o */
-  setOptions(o) {
-    const ss = this.options.supersample;
-    Object.assign(this.options, o);
-    if (ss !== this.options.supersample) this._resize();
-    this.updateAll();
-  }
-
   _clearAxisHelpers() {
     for (const h of this.axisHelpers) {
       this.helperRoot.remove(h);
-      h.traverse((o) => { /** @type {any} */ (o).geometry?.dispose(); });
+      h.traverse((o) => { if (!(o instanceof LineSegments2)) /** @type {any} */ (o).geometry?.dispose(); else o.geometry.dispose(); });
     }
     this.axisHelpers = [];
   }
@@ -488,7 +794,6 @@ export class Viewer extends EventTarget {
     const model = this.model;
     this._clearAxisHelpers();
     if (!model) return;
-    this.helperRoot.visible = this.options.helpers || model.globals.traces.show;
     // Axis arrows for selected units (max 24).
     if (this.options.helpers) {
       const units = new Map();
@@ -516,21 +821,21 @@ export class Viewer extends EventTarget {
       for (const h of this.axisHelpers) this.helperRoot.add(h);
     }
 
-    // Trace lines: rest center to current center. Line 0: cut parts (clipped), line 1: others.
+    // Trace lines: rest center to current center, per part. 0/2: cut parts (clipped), 1/3: others.
     const pts = [[], []];
-    if (model.globals.traces.show) {
-      for (const p of model.parts) {
-        if (!p.visible) continue;
-        const d = model.displacement(p);
-        if (Math.hypot(d[0], d[1], d[2]) < 1e-9) continue;
-        pts[this._isCut(p) ? 0 : 1].push(p.center[0], p.center[1], p.center[2], p.center[0] + d[0], p.center[1] + d[1], p.center[2] + d[2]);
-      }
+    for (const p of model.parts) {
+      if (!model.traceShown(p)) continue;
+      const d = model.displacement(p);
+      if (Math.hypot(d[0], d[1], d[2]) < 1e-9) continue;
+      pts[this._isCut(p) ? 0 : 1].push(p.center[0], p.center[1], p.center[2], p.center[0] + d[0], p.center[1] + d[1], p.center[2] + d[2]);
     }
+    const behind = model.globals.traces.behind;
     this.traces.forEach((line, i) => {
-      if (!pts[i].length) { line.visible = false; return; }
+      const set = pts[i % 2];
+      if (!set.length || (i >= 2 && behind !== 'hidden')) { line.visible = false; return; }
       line.geometry.dispose();
       const g = new LineSegmentsGeometry();
-      g.setPositions(pts[i]);
+      g.setPositions(set);
       line.geometry = g;
       line.computeLineDistances();
       line.visible = true;
@@ -575,7 +880,6 @@ export class Viewer extends EventTarget {
       this.renderer.setRenderTarget(this.pickRT);
       this.renderer.setClearColor(0x000000, 0);
       this.renderer.clear();
-      // Stencil children (layer 0) are skipped; enable them for correct caps.
       for (const c of this.caps.values()) { c.back.layers.enable(PICK_LAYER); c.front.layers.enable(PICK_LAYER); }
       this.renderer.render(this.scene, cam);
       this.renderer.readRenderTargetPixels(this.pickRT, 0, 0, 1, 1, this.pickBuf);
@@ -644,73 +948,52 @@ export class Viewer extends EventTarget {
     const c = this.renderer.domElement;
     return { x: ((v.x + 1) / 2) * c.clientWidth, y: ((1 - v.y) / 2) * c.clientHeight, front: v.z < 1 && v.z > -1 };
   }
-
-  // ---------------------------------------------------------------- camera
-
-  /** Fit the camera to parts (all visible parts if no ids). @param {string[]|null} [ids] */
-  fit(ids = null) {
-    const box = new THREE.Box3();
-    const use = ids && ids.length ? ids.map((i) => this.meshes.get(i)).filter(Boolean) : [...this.meshes.values()].filter((m) => m.visible);
-    for (const m of use) box.expandByObject(/** @type {THREE.Object3D} */ (m), false);
-    if (box.isEmpty()) box.set(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
-    const sphere = box.getBoundingSphere(new THREE.Sphere());
-    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-    if (dir.lengthSq() < 1e-12) dir.set(1, -1, 1).normalize();
-    this._frame(sphere, dir);
-  }
-
-  /** @param {THREE.Sphere} sphere @param {THREE.Vector3} dir */
-  _frame(sphere, dir) {
-    const fov = THREE.MathUtils.degToRad(this.camera.fov);
-    const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * this.camera.aspect));
-    const dist = (sphere.radius / Math.sin(fit / 2)) * 1.05;
-    this.controls.target.copy(sphere.center);
-    this.camera.position.copy(sphere.center).addScaledVector(dir, dist);
-    const R = Math.max(sphere.radius, this.model ? this.model.radius : 1);
-    this.camera.near = Math.max(dist - R * 4, R * 0.002);
-    this.camera.far = dist + R * 8;
-    this.camera.updateProjectionMatrix();
-    this.controls.update();
-    this.requestRender();
-  }
-
-  /** Standard views. Z is up. @param {'front'|'back'|'top'|'bottom'|'left'|'right'|'iso'} name */
-  setView(name) {
-    const dirs = {
-      front: [0, -1, 0], back: [0, 1, 0], left: [-1, 0, 0], right: [1, 0, 0],
-      top: [0, -1e-4, 1], bottom: [0, -1e-4, -1], iso: [1, -1, 0.8],
-    };
-    const d = new THREE.Vector3(...(dirs[name] || dirs.iso)).normalize();
-    const box = new THREE.Box3();
-    for (const m of this.meshes.values()) if (m.visible) box.expandByObject(m, false);
-    if (box.isEmpty()) box.set(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
-    this._frame(box.getBoundingSphere(new THREE.Sphere()), d);
-  }
-
-  getCameraState() {
-    return {
-      position: this.camera.position.toArray(),
-      target: this.controls.target.toArray(),
-      near: this.camera.near, far: this.camera.far,
-    };
-  }
-
-  /** @param {{position: number[], target: number[], near?: number, far?: number}} s */
-  setCameraState(s) {
-    if (!s) return;
-    this.camera.position.fromArray(s.position);
-    this.controls.target.fromArray(s.target);
-    if (s.near) this.camera.near = s.near;
-    if (s.far) this.camera.far = s.far;
-    this.camera.updateProjectionMatrix();
-    this.controls.update();
-    this.requestRender();
-  }
 }
 
-/** Plane coordinate for 0..1 across the model box. @param {AssemblyModel} model @param {number} k @param {number} t */
-export function sectionCoord(model, k, t) {
-  return model.center[k] - model.radius + 2 * model.radius * t;
+/** Cap material with procedural hatch lines (ANSI patterns) mixed in after lighting. */
+function makeCapMaterial() {
+  const m = new THREE.MeshStandardMaterial({
+    metalness: 0.05, roughness: 0.8, side: THREE.DoubleSide,
+    stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+  });
+  const u = {
+    hType: { value: 0 }, hAngle: { value: Math.PI / 4 }, hSpacing: { value: 5 }, hColor: { value: new THREE.Color(0) },
+    hWidth: { value: 1 }, hU: { value: new THREE.Vector3(1, 0, 0) }, hV: { value: new THREE.Vector3(0, 1, 0) },
+  };
+  m.userData.hatch = u;
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHatchPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvHatchPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vHatchPos;
+uniform float hType; uniform float hAngle; uniform float hSpacing; uniform vec3 hColor; uniform float hWidth;
+uniform vec3 hU; uniform vec3 hV;
+float hLine( float x ) { // 1 on lines at whole numbers; width in pixels
+  float d = abs( fract( x + 0.5 ) - 0.5 );
+  float px = d / max( fwidth( x ), 1e-6 );
+  return 1.0 - smoothstep( hWidth * 0.5 - 0.5, hWidth * 0.5 + 0.5, px );
+}
+float hDash( float t, float on ) { return step( fract( t ), on ); }`)
+      .replace('#include <dithering_fragment>', `#include <dithering_fragment>
+if ( hType > 0.5 ) {
+  vec2 p = vec2( dot( vHatchPos, hU ), dot( vHatchPos, hV ) ) / hSpacing;
+  float ca = cos( hAngle ), sa = sin( hAngle );
+  float s = - sa * p.x + ca * p.y; // across the lines
+  float t = ca * p.x + sa * p.y; // along the lines
+  float k = 0.0;
+  if ( hType < 1.5 ) k = hLine( s ); // ANSI31
+  else if ( hType < 2.5 ) k = max( hLine( s ), hLine( s - 0.25 ) ); // ANSI32 steel
+  else if ( hType < 3.5 ) k = max( hLine( s ), hLine( s - 0.5 ) * hDash( t * 0.8, 0.6 ) ); // ANSI33 bronze
+  else if ( hType < 4.5 ) k = max( hLine( s ), hLine( t ) ); // ANSI37 cross
+  else k = max( hLine( s ), hLine( t ) * hDash( s, 0.5 ) ); // ANSI38 aluminum
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, hColor, k );
+}`);
+  };
+  return m;
 }
 
 /** Axis line through o with an arrow cone at the + end. */

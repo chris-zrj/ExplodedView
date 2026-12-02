@@ -1,7 +1,6 @@
 // Part tab: properties of the selected part(s). Edits go through app.change / app.liveEdit (commands).
 import { h, field, fmt } from './dom.js';
-import { colorField } from './colorField.js';
-import { defaultLabel } from '../partModel.js';
+import { defaultLabel, HATCH_TYPES } from '../partModel.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -28,7 +27,8 @@ export class PropsPanel {
     /** @returns {{kind: 'part'|'group', id: string}} */
     const uref = (x) => ('center' in x ? { kind: 'part', id: x.id } : { kind: 'group', id: x.id });
     const app = this.app;
-    const parts = ids.map((i) => model.partById.get(i)).filter(Boolean);
+    const parts = /** @type {import('../partModel.js').Part[]} */ (ids.map((i) => model.partById.get(i)).filter(Boolean));
+    const setParts = (label, key, fn) => app.change(label, parts.map((q) => ({ kind: 'part', id: q.id, key, value: fn(q) })));
 
     // ---- Part
     const fsPart = h('fieldset', {}, h('legend', {}, multi ? `${ids.length} parts (changes apply to all)` : 'Part'));
@@ -44,7 +44,35 @@ export class PropsPanel {
     gs.addEventListener('change', () => app.setGroup(ids, gs.value || null));
     fsPart.append(field('Group', gs));
     fsPart.append(h('div', { class: 'note' }, p.treePath));
-    this.el.append(fsPart);
+
+    // ---- Label (first when the user clicked a label)
+    const fsLab = h('fieldset', { id: 'labelBox' }, h('legend', {}, 'Label'));
+    const shown = parts.every((q) => model.labelShown(q));
+    const show = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: shown }));
+    show.addEventListener('change', () => app.markLabels(ids, show.checked));
+    fsLab.append(field('Show', h('label', { class: 'inline' }, show, 'Label in 3D view')));
+    const txt = /** @type {HTMLTextAreaElement} */ (h('textarea', { rows: 3, disabled: multi, placeholder: p.name + ' (part name)' }));
+    txt.value = p.label.text ?? '';
+    txt.defaultValue = txt.value;
+    // The label changes while you type; one undo step when you leave the box.
+    const tle = app.liveEdit('Label text');
+    const mkText = () => [{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, text: txt.value.trim() ? txt.value : null, show: p.label.show ?? (model.labelShown(p) ? null : true) } }];
+    txt.addEventListener('input', () => tle.preview(mkText()));
+    txt.addEventListener('change', () => { txt.defaultValue = txt.value; tle.commit(mkText()); if (model.globals.labels.mode === 'off') app.markLabels([p.id], true); });
+    txt.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { tle.cancel(); txt.blur(); } });
+    fsLab.append(field('Text', txt));
+    fsLab.append(h('div', { class: 'note' }, 'Empty = part name. Enter = new line. The label updates while you type.'));
+    const size = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 6, max: 96, step: 1, value: p.label.size ?? '',
+      placeholder: String(model.globals.labels.size) }));
+    size.addEventListener('change', () => {
+      const v = size.value === '' ? null : Math.max(6, Math.min(96, Number(size.value)));
+      setParts('Label size', 'label', (q) => ({ ...q.label, size: v }));
+    });
+    fsLab.append(field('Size', size, h('span', { class: 'note' }, 'px (empty = default)')));
+    fsLab.append(h('div', { class: 'btn-row' },
+      h('button', { title: 'Automatic label place', onclick: () => setParts('Reset label place', 'label', (q) => ({ ...q.label, dx: null, dy: null })) }, 'Auto place'),
+      h('button', { title: 'Anchor at the part center', onclick: () => setParts('Reset label anchor', 'label', (q) => ({ ...q.label, anchor: null })) }, 'Center anchor'),
+      h('button', { title: 'Default text, place and size', onclick: () => setParts('Reset label', 'label', (q) => ({ ...defaultLabel(), show: q.label.show })) }, 'Reset')));
 
     // ---- Move
     const fsMove = h('fieldset', {}, h('legend', {}, p.group ? `Move (group "${model.groups.get(p.group)?.name}")` : 'Move'));
@@ -87,12 +115,16 @@ export class PropsPanel {
         .map(([v, t]) => h('option', { value: v, selected: u.explodeDir === v }, t))));
     ex.addEventListener('change', () => app.change('Explode direction', units.map((x) => ({ ...uref(x), key: 'explodeDir', value: ex.value }))));
     fsMove.append(field('Explode dir', ex));
+    const tr = /** @type {HTMLSelectElement} */ (h('select', { title: 'Trace line from the start position' },
+      ...[['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']]
+        .map(([v, t]) => h('option', { value: v, selected: (p.trace === null || p.trace === undefined ? '' : p.trace ? '1' : '0') === v }, t))));
+    tr.addEventListener('change', () => setParts('Trace line', 'trace', () => (tr.value === '' ? null : tr.value === '1')));
+    fsMove.append(field('Trace line', tr));
     fsMove.append(h('div', { class: 'btn-row' },
       h('button', { onclick: () => app.resetSelected() }, 'Reset position'),
       h('button', { onclick: () => app.viewer.fit(ids) }, 'Zoom to'),
       h('button', { onclick: () => app.setVisible(ids, false) }, 'Hide'),
       h('button', { onclick: () => app.isolate() }, 'Isolate')));
-    this.el.append(fsMove);
 
     // ---- Look
     const fsLook = h('fieldset', {}, h('legend', {}, 'Look'));
@@ -103,47 +135,51 @@ export class PropsPanel {
       return ids.map((id) => ({ kind: 'part', id, key: 'opacity', value: Number(op.value) / 100 }));
     });
     fsLook.append(field('Opacity', op, opv));
-    const le = app.liveEdit('Color');
-    const mk = (hex) => ids.map((id) => ({ kind: 'part', id, key: 'color', value: hex }));
-    const col = colorField(model.displayColor(p), { preview: (v) => le.preview(mk(v)), commit: (v) => le.commit(mk(v)) });
-    const clr = h('button', { title: 'Remove the part color (use the group or color mode)', disabled: !parts.some((q) => q && q.color),
-      onclick: () => app.change('Clear color', ids.map((id) => ({ kind: 'part', id, key: 'color', value: null }))) }, 'Auto');
-    fsLook.append(field('Color', col, clr));
-    const cut = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: parts.every((q) => q && q.cut) }));
-    cut.indeterminate = !cut.checked && parts.some((q) => q && q.cut);
-    cut.addEventListener('change', () => app.change(cut.checked ? 'Cut by section' : 'Not cut by section',
-      ids.map((id) => ({ kind: 'part', id, key: 'cut', value: cut.checked }))));
-    fsLook.append(field('Section', h('label', { class: 'inline' }, cut, 'Cut by section planes')));
-    this.el.append(fsLook);
+    const autoColor = model.displayColor({ ...p, color: null });
+    const allAuto = parts.every((q) => !q.color);
+    fsLook.append(field('Color', app.colorEdit('Color', model.displayColor(p),
+      (hex) => ids.map((id) => ({ kind: 'part', id, key: 'color', value: hex })),
+      { label: 'Automatic (group or color mode)', color: autoColor, active: allAuto,
+        pick: () => app.change('Automatic color', ids.map((id) => ({ kind: 'part', id, key: 'color', value: null }))) })));
+    this.el.append(fsPart);
 
-    // ---- Label
-    const fsLab = h('fieldset', {}, h('legend', {}, 'Label'));
-    const shown = parts.every((q) => q && model.labelShown(q));
-    const show = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: shown }));
-    show.addEventListener('change', () => app.markLabels(ids, show.checked));
-    fsLab.append(field('Show', h('label', { class: 'inline' }, show, 'Label in 3D view')));
-    const txt = /** @type {HTMLTextAreaElement} */ (h('textarea', { rows: 2, disabled: multi, placeholder: p.name }));
-    txt.value = p.label.text ?? '';
-    txt.addEventListener('keydown', (e) => e.stopPropagation());
-    txt.addEventListener('change', () => app.change('Label text', [{ kind: 'part', id: p.id, key: 'label',
-      value: { ...p.label, text: txt.value.trim() ? txt.value : null } }]));
-    fsLab.append(field('Text', txt));
-    const size = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 6, max: 96, step: 1, value: p.label.size ?? '',
-      placeholder: String(model.globals.labels.size) }));
-    size.addEventListener('change', () => {
-      const v = size.value === '' ? null : Math.max(6, Math.min(96, Number(size.value)));
-      app.change('Label size', parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...q.label, size: v } })));
-    });
-    fsLab.append(field('Size', size, h('span', { class: 'note' }, 'px (empty = default)')));
-    fsLab.append(h('div', { class: 'btn-row' },
-      h('button', { title: 'Automatic label place', onclick: () => app.change('Reset label place',
-        parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...q.label, dx: null, dy: null } }))) }, 'Auto place'),
-      h('button', { title: 'Anchor at the part center', onclick: () => app.change('Reset label anchor',
-        parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...q.label, anchor: null } }))) }, 'Center anchor'),
-      h('button', { title: 'Default text, place and size', onclick: () => app.change('Reset label',
-        parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...defaultLabel(), show: q.label.show } }))) }, 'Reset label')));
-    fsLab.append(h('div', { class: 'note' }, 'Drag a label to move it. Drag the small square at the anchor to move the anchor. Style: Labels tab.'));
-    this.el.append(fsLab);
+    // ---- Section (per part)
+    const fsSec = h('fieldset', {}, h('legend', {}, 'Section'));
+    const cut = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: parts.every((q) => q.cut) }));
+    cut.indeterminate = !cut.checked && parts.some((q) => q.cut);
+    cut.addEventListener('change', () => setParts(cut.checked ? 'Cut by section' : 'Not cut by section', 'cut', () => cut.checked));
+    fsSec.append(field('Cut', h('label', { class: 'inline' }, cut, 'Cut by section planes')));
+    const hs = model.hatchOf(p);
+    const own = !!p.hatch;
+    const hType = /** @type {HTMLSelectElement} */ (h('select', {},
+      h('option', { value: '', selected: !own }, 'Default (Section tab)'),
+      ...HATCH_TYPES.map(([v, t]) => h('option', { value: v, selected: own && p.hatch?.type === v }, t))));
+    const mkHatch = (patch) => (q) => (patch === null ? null : { ...(q.hatch || { type: hs.type, angle: hs.angle, spacing: null, color: hs.color, width: hs.width }), ...patch });
+    hType.addEventListener('change', () => setParts('Hatch', 'hatch', mkHatch(hType.value ? { type: hType.value } : null)));
+    fsSec.append(field('Hatch', hType));
+    if (own) {
+      const ang = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 15, value: hs.angle }));
+      ang.addEventListener('change', () => setParts('Hatch angle', 'hatch', mkHatch({ angle: Number(ang.value) || 0 })));
+      fsSec.append(field('Angle', ang, h('span', {}, '°')));
+      const sp = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 'any', min: 0, value: p.hatch?.spacing ?? '', placeholder: fmt(hs.spacing, 2) }));
+      sp.addEventListener('change', () => setParts('Hatch spacing', 'hatch', mkHatch({ spacing: sp.value === '' ? null : Math.max(1e-6, Number(sp.value)) })));
+      fsSec.append(field('Spacing', sp, h('span', {}, model.units.split(' ')[0])));
+      const wd = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 0.5, min: 0.5, max: 6, value: hs.width }));
+      wd.addEventListener('change', () => setParts('Hatch width', 'hatch', mkHatch({ width: Math.max(0.5, Math.min(6, Number(wd.value) || 1)) })));
+      fsSec.append(field('Line width', wd, h('span', {}, 'px')));
+      fsSec.append(field('Line color', app.colorEdit('Hatch color', hs.color, (hex) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'hatch', value: mkHatch({ color: hex })(q) })))));
+    } else {
+      fsSec.append(h('div', { class: 'note' }, `Uses the default: ${hs.on ? hs.type.toUpperCase() + ', ' + fmt(hs.angle, 0) + '°' : 'no hatch'}.`));
+    }
+
+    if (this.app._focusLabel) { this.el.append(fsLab, fsMove, fsLook, fsSec); } else { this.el.append(fsMove, fsLook, fsSec, fsLab); }
+    const focus = this.app._focusLabel;
+    this.app._focusLabel = null;
+    if (focus && !multi) {
+      fsLab.scrollIntoView({ block: 'nearest' });
+      txt.focus();
+      if (focus === 'select') txt.select(); else txt.setSelectionRange(txt.value.length, txt.value.length);
+    }
   }
 
   /** Update only the offset field (fast path during a drag). */

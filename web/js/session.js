@@ -33,13 +33,15 @@ export function serializeSession(model, view = {}) {
       explodeDir: p.explodeDir,
       label: clone(p.label),
       cut: p.cut,
+      trace: p.trace,
+      hatch: clone(p.hatch),
     })),
     camera: view.camera ? clone(view.camera) : null,
     bookmarks: view.bookmarks ? clone(view.bookmarks) : [],
   };
 }
 
-const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'label', 'cut'];
+const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'label', 'cut', 'trace', 'hatch'];
 
 /**
  * Turn a session object into model changes. Does not change the model.

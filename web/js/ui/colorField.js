@@ -1,4 +1,6 @@
-// Color control: a swatch (system picker) plus a hex text field (#RRGGBB, RRGGBB or #RGB).
+// Color control in the style of a classic Office color button:
+// [swatch  #RRGGBB  v]  ->  drop-down with Automatic, a standard palette, recent colors, a hex box, More colors.
+// Moving the pointer over a color shows it at once; a click keeps it; Esc or a click outside goes back.
 import { h } from './dom.js';
 
 /** Normal form "#rrggbb" or null if the text is not a color. @param {string} t */
@@ -8,32 +10,138 @@ export function parseHex(t) {
   return /^[0-9a-f]{6}$/.test(s) ? '#' + s : null;
 }
 
+// 10 x 6 standard colors: grays, strong colors, metals, light and dark tints.
+const PALETTE = [
+  '#000000', '#262626', '#404040', '#595959', '#7f7f7f', '#a5a5a5', '#bfbfbf', '#d9d9d9', '#f2f2f2', '#ffffff',
+  '#c00000', '#ff0000', '#ff8c00', '#ffd700', '#92d050', '#00b050', '#00b0f0', '#0070c0', '#002060', '#7030a0',
+  '#8a9097', '#b4b9be', '#d0d3d6', '#c9a64a', '#b87333', '#8c6a32', '#d4af37', '#5f6b73', '#3b444b', '#9fb4c7',
+  '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#cfe2f3', '#d9d2e9', '#ead1dc', '#e6e6e6', '#fafafa',
+  '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6fa8dc', '#8e7cc3', '#c27ba0', '#999999', '#cccccc',
+  '#990000', '#b45f06', '#bf9000', '#38761d', '#134f5c', '#0b5394', '#351c75', '#741b47', '#1a1a1a', '#333333',
+];
+const METALS = { '#8a9097': 'Steel', '#b4b9be': 'Aluminum', '#d0d3d6': 'Chrome', '#c9a64a': 'Brass', '#b87333': 'Copper',
+  '#8c6a32': 'Bronze', '#d4af37': 'Gold', '#5f6b73': 'Cast iron', '#3b444b': 'Black oxide', '#9fb4c7': 'Anodized blue' };
+
+function recent() { try { return JSON.parse(localStorage.getItem('sev.recentColors') || '[]'); } catch { return []; } }
+function addRecent(c) {
+  try { localStorage.setItem('sev.recentColors', JSON.stringify([c, ...recent().filter((x) => x !== c)].slice(0, 10))); } catch { /* off */ }
+}
+
+/** @type {HTMLElement|null} */ let openPopup = null;
+
 /**
  * @param {string} value start color
- * @param {{preview?: (hex: string) => void, commit: (hex: string) => void, title?: string}} cb
- *   preview: while the system picker is open. commit: final value.
+ * @param {{preview?: (hex: string) => void, commit: (hex: string) => void, cancel?: () => void, title?: string,
+ *   auto?: {label?: string, color: string, active: boolean, pick: () => void}}} cb
+ *   preview: shows a color for a moment. commit: final value. cancel: undo the preview.
+ *   auto: an "Automatic" choice (for example: no part color, use the group or color mode).
  * @returns {HTMLElement & {setValue(v: string): void}}
  */
 export function colorField(value, cb) {
-  const sw = /** @type {HTMLInputElement} */ (h('input', { type: 'color', value: parseHex(value) || '#000000', title: cb.title || 'Pick a color' }));
-  const tx = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: (parseHex(value) || '#000000').toUpperCase(),
-    maxlength: 7, spellcheck: false, title: 'Hex color, for example #FF8800' }));
-  sw.addEventListener('input', () => { tx.value = sw.value.toUpperCase(); cb.preview?.(sw.value); });
-  sw.addEventListener('change', () => { tx.value = sw.value.toUpperCase(); cb.commit(sw.value); });
-  const apply = () => {
-    const v = parseHex(tx.value);
-    if (!v) { tx.classList.add('bad'); return; }
-    tx.classList.remove('bad');
-    tx.value = v.toUpperCase();
-    if (v !== sw.value) { sw.value = v; cb.commit(v); }
+  let cur = parseHex(value) || '#000000';
+  const sw = h('span', { class: 'cf-swatch' });
+  const tx = h('span', { class: 'cf-text num' });
+  const btn = /** @type {HTMLButtonElement} */ (h('button', { class: 'cf-button', type: 'button', title: cb.title || 'Color' },
+    sw, tx, h('span', { class: 'cf-arrow' }, '▾')));
+  const show = (c, isAuto) => {
+    sw.style.background = c;
+    tx.textContent = isAuto ? 'Auto' : c.toUpperCase();
   };
-  tx.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Enter') apply();
-    if (e.key === 'Escape') { tx.value = sw.value.toUpperCase(); tx.classList.remove('bad'); }
-  });
-  tx.addEventListener('change', apply);
-  const el = /** @type {any} */ (h('span', { class: 'color-field' }, sw, tx));
-  el.setValue = (v) => { const x = parseHex(v); if (x) { sw.value = x; tx.value = x.toUpperCase(); tx.classList.remove('bad'); } };
+  show(cur, cb.auto && cb.auto.active);
+  let previewing = false;
+  const preview = (c) => { previewing = true; show(c, false); cb.preview?.(c); };
+  const revert = () => {
+    if (!previewing) return;
+    previewing = false;
+    show(cur, cb.auto && cb.auto.active);
+    if (cb.cancel) cb.cancel(); else cb.preview?.(cur);
+  };
+  const commit = (c) => {
+    previewing = false;
+    cur = c;
+    addRecent(c);
+    show(c, false);
+    close();
+    cb.commit(c);
+  };
+
+  /** @type {HTMLElement|null} */ let pop = null;
+  const close = () => {
+    if (!pop) return;
+    pop.remove();
+    pop = null;
+    openPopup = null;
+    document.removeEventListener('mousedown', outside, true);
+    document.removeEventListener('keydown', key, true);
+  };
+  const outside = (e) => { if (pop && !pop.contains(e.target) && !btn.contains(e.target)) { revert(); close(); } };
+  const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); revert(); close(); btn.focus(); } };
+
+  const cell = (c) => {
+    const d = h('div', { class: 'cf-cell' + (c === cur ? ' on' : ''), title: (METALS[c] ? METALS[c] + ' ' : '') + c.toUpperCase(), style: { background: c } });
+    d.addEventListener('mouseenter', () => preview(c));
+    d.addEventListener('click', () => commit(c));
+    return d;
+  };
+
+  const open = () => {
+    if (openPopup) openPopup.dispatchEvent(new Event('close'));
+    pop = h('div', { class: 'cf-pop window', role: 'dialog' });
+    pop.addEventListener('close', () => { revert(); close(); });
+    if (cb.auto) {
+      const a = h('div', { class: 'cf-auto' + (cb.auto.active ? ' on' : '') },
+        h('span', { class: 'cf-swatch', style: { background: cb.auto.color } }), cb.auto.label || 'Automatic');
+      a.addEventListener('mouseenter', () => preview(cb.auto?.color || cur));
+      a.addEventListener('click', () => {
+        revert(); // end the hover preview first (no undo step), then apply Automatic as one step
+        cur = cb.auto?.color || cur;
+        show(cur, true);
+        close();
+        cb.auto?.pick();
+      });
+      pop.append(a);
+    }
+    pop.append(h('div', { class: 'cf-head' }, 'Standard colors'));
+    const grid = h('div', { class: 'cf-grid' }, ...PALETTE.map(cell));
+    grid.addEventListener('mouseleave', revert);
+    pop.append(grid);
+    const rc = recent();
+    if (rc.length) {
+      pop.append(h('div', { class: 'cf-head' }, 'Recent colors'));
+      const rg = h('div', { class: 'cf-grid' }, ...rc.map(cell));
+      rg.addEventListener('mouseleave', revert);
+      pop.append(rg);
+    }
+    // Hex box: type, see it at once, Enter or OK to keep.
+    const hex = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: cur.toUpperCase(), maxlength: 7, spellcheck: false, class: 'num' }));
+    hex.addEventListener('input', () => { const v = parseHex(hex.value); hex.classList.toggle('bad', !v); if (v) preview(v); });
+    hex.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') { const v = parseHex(hex.value); if (v) commit(v); }
+      if (e.key === 'Escape') { revert(); close(); btn.focus(); }
+    });
+    const ok = h('button', { type: 'button', onclick: () => { const v = parseHex(hex.value); if (v) commit(v); else hex.classList.add('bad'); } }, 'OK');
+    pop.append(h('div', { class: 'cf-hex' }, h('label', {}, 'Hex'), hex, ok));
+    // System picker for any other color.
+    const native = /** @type {HTMLInputElement} */ (h('input', { type: 'color', value: cur, class: 'cf-native' }));
+    native.addEventListener('input', () => preview(native.value));
+    native.addEventListener('change', () => commit(native.value));
+    pop.append(h('div', { class: 'cf-more' }, h('button', { type: 'button', onclick: () => native.click() }, 'More colors…'), native));
+
+    document.body.append(pop);
+    const r = btn.getBoundingClientRect();
+    const pw = pop.offsetWidth, ph = pop.offsetHeight;
+    pop.style.left = Math.max(2, Math.min(window.innerWidth - pw - 2, r.left)) + 'px';
+    pop.style.top = (r.bottom + ph + 2 < window.innerHeight ? r.bottom + 1 : Math.max(2, r.top - ph - 1)) + 'px';
+    openPopup = pop;
+    document.addEventListener('mousedown', outside, true);
+    document.addEventListener('keydown', key, true);
+    hex.focus();
+    hex.select();
+  };
+  btn.addEventListener('click', () => (pop ? (revert(), close()) : open()));
+
+  const el = /** @type {any} */ (h('span', { class: 'color-field' }, btn));
+  el.setValue = (v) => { const x = parseHex(v); if (x) { cur = x; show(x, false); } };
   return el;
 }

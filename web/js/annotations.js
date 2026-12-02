@@ -28,6 +28,7 @@ export class Annotations {
     viewer.container.appendChild(this.canvas);
     this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
     /** @type {LabelItem[]} */ this.items = [];
+    this.showTriad = true;
     this.measure = /** @type {CanvasRenderingContext2D} */ (document.createElement('canvas').getContext('2d'));
     viewer.addEventListener('render', () => this.draw());
     viewer.addEventListener('resize', () => this._resize());
@@ -94,6 +95,8 @@ export class Annotations {
       ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
     const c = /** @type {CanvasRenderingContext2D} */ (ctx);
+    // Axis indicator: on screen only (never in screenshots).
+    if (own && this.showTriad) this._drawTriad(c, /** @type {number} */ (scale));
     if (!model) { this.items = []; return; }
     const items = this.layout();
     if (own) this.items = items;
@@ -128,9 +131,13 @@ export class Annotations {
       // Box
       if (st.box === 'box') {
         if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
-        c.strokeStyle = st.border;
-        c.lineWidth = 1;
-        c.strokeRect(Math.round(it.x) + 0.5, Math.round(it.y) + 0.5, Math.round(it.w), Math.round(it.h));
+        const bw = st.borderWidth ?? 1;
+        if (bw > 0) {
+          c.strokeStyle = st.border;
+          c.lineWidth = bw;
+          const o = bw % 2 ? 0.5 : 0;
+          c.strokeRect(Math.round(it.x) + o, Math.round(it.y) + o, Math.round(it.w), Math.round(it.h));
+        }
       } else if (st.box === 'underline') {
         if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
         c.strokeStyle = st.leader;
@@ -157,6 +164,36 @@ export class Annotations {
         c.strokeRect(it.ax - 3.5, it.ay - 3.5, 7, 7);
       }
     }
+    c.restore();
+  }
+
+  /** X/Y/Z axis indicator in the bottom-left corner. */
+  _drawTriad(c, scale) {
+    const cam = this.viewer.camera;
+    const q = cam.quaternion.clone().invert();
+    const V = cam.position.constructor;
+    const L = 26, ox = 36, oy = this.canvas.clientHeight - 36;
+    const axes = [['X', [1, 0, 0], '#d02020'], ['Y', [0, 1, 0], '#109030'], ['Z', [0, 0, 1], '#2050e0']]
+      .map(([n, a, col]) => ({ n, col, v: new V(...a).applyQuaternion(q) }))
+      .sort((p, r) => p.v.z - r.v.z); // far axes first
+    c.save();
+    c.setTransform(scale, 0, 0, scale, 0, 0);
+    c.lineWidth = 2;
+    c.lineCap = 'round';
+    c.font = 'bold 11px Tahoma, Verdana, sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    for (const a of axes) {
+      const x = ox + a.v.x * L, y = oy - a.v.y * L;
+      c.globalAlpha = a.v.z < -0.2 ? 0.55 : 1;
+      c.strokeStyle = a.col;
+      c.fillStyle = a.col;
+      c.beginPath(); c.moveTo(ox, oy); c.lineTo(x, y); c.stroke();
+      c.fillText(a.n, ox + a.v.x * (L + 9), oy - a.v.y * (L + 9));
+    }
+    c.globalAlpha = 1;
+    c.fillStyle = '#404040';
+    c.beginPath(); c.arc(ox, oy, 2.5, 0, Math.PI * 2); c.fill();
     c.restore();
   }
 
