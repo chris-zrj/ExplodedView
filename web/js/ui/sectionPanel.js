@@ -28,7 +28,9 @@ export class SectionPanel {
     s.planes.forEach((pl, i) => {
       const k = { x: 0, y: 1, z: 2 }[pl.axis];
       const at = m.planeAt(k, pl);
-      const lo = snap(m.center[k] - m.radius * 1.05), hi = snap(m.center[k] + m.radius * 1.05);
+      // Slider range: the model as it is now (moved parts included).
+      const sb = app.viewer.sceneBox();
+      const lo = snap(Math.min(sb.min.getComponent(k), at) - m.radius * 0.05), hi = snap(Math.max(sb.max.getComponent(k), at) + m.radius * 0.05);
       const planes = (patch) => { const ps = clone(m.globals.section.planes); Object.assign(ps[i], patch); delete ps[i].pos; return ps; };
       const on = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: pl.on }));
       on.addEventListener('change', () => set(`Section ${pl.axis.toUpperCase()} ${on.checked ? 'on' : 'off'}`, { planes: planes({ on: on.checked, at: snap(at) }) }));

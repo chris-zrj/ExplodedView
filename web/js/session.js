@@ -1,7 +1,9 @@
 // Session save/load as JSON. Parts match by tree path, then by name.
 import { clone, defaultGlobals } from './partModel.js';
 
-export const SESSION_VERSION = 1;
+// Version 2: explode distance/step, plane 'at', traces type, hatch, view frame.
+// Rules: unknown keys are ignored, missing keys get defaults (older and newer files both load).
+export const SESSION_VERSION = 2;
 
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 /** @typedef {import('./partModel.js').Change} Change */
@@ -12,13 +14,19 @@ export const SESSION_VERSION = 1;
  * @param {{camera?: any, bookmarks?: any[]}} [view]
  */
 export function serializeSession(model, view = {}) {
+  const globals = clone(model.globals);
+  // Also write the old plane position (0..1), so version 1 readers place the planes right.
+  for (const [i, pl] of globals.section.planes.entries()) {
+    const k = { x: 0, y: 1, z: 2 }[pl.axis] ?? i;
+    pl.pos = (model.planeAt(k, pl) - (model.center[k] - model.radius)) / (2 * model.radius);
+  }
   return {
     app: 'step-explode-viewer',
     version: SESSION_VERSION,
     model: model.fileName,
     units: model.units,
     partCount: model.parts.length,
-    globals: clone(model.globals),
+    globals,
     groups: [...model.groups.values()].map(clone),
     parts: model.parts.map((p) => ({
       treePath: p.treePath,
@@ -31,6 +39,8 @@ export function serializeSession(model, view = {}) {
       visible: p.visible,
       group: p.group,
       explodeDir: p.explodeDir,
+      explodeDist: p.explodeDist ?? null,
+      explodeStep: p.explodeStep || 0,
       label: clone(p.label),
       cut: p.cut,
       trace: p.trace,
@@ -41,13 +51,13 @@ export function serializeSession(model, view = {}) {
   };
 }
 
-const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'label', 'cut', 'trace', 'hatch'];
+const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'explodeDist', 'explodeStep', 'label', 'cut', 'trace', 'hatch'];
 
 /**
  * Turn a session object into model changes. Does not change the model.
  * @param {AssemblyModel} model
  * @param {any} json
- * @returns {{changes: Change[], matched: number, missing: string[], camera: any, bookmarks: any[]}}
+ * @returns {{changes: Change[], matched: number, missing: string[], camera: any, bookmarks: any[], newer: boolean}}
  */
 export function sessionToChanges(model, json) {
   if (!json || typeof json !== 'object' || !Array.isArray(json.parts)) {
@@ -96,5 +106,6 @@ export function sessionToChanges(model, json) {
     matched++;
     for (const k of PART_KEYS) if (k in s) changes.push({ kind: 'part', id: p.id, key: k, value: s[k] });
   }
-  return { changes, matched, missing, camera: json.camera || null, bookmarks: json.bookmarks || [] };
+  return { changes, matched, missing, camera: json.camera || null, bookmarks: json.bookmarks || [],
+    newer: Number(json.version) > SESSION_VERSION };
 }

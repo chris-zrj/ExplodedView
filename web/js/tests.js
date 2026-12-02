@@ -12,6 +12,8 @@ import { featureEdges } from './edges.js';
 import { parseHex } from './ui/colorField.js';
 import { LINE_TYPES } from './partModel.js';
 import { regionPoints } from './viewCube.js';
+import { DISTINCT, deltaE, bestColor, distinctColors } from './colors.js';
+import { weldedNormals } from './edges.js';
 
 const results = [];
 function test(name, fn) {
@@ -497,6 +499,74 @@ test('view cube: 26 regions (6 faces, 12 edges, 8 corners) on the cube surface',
     }
   }
   assert(faces === 6 && edges === 12 && corners === 8);
+});
+
+// ---- distinct colors, explode targets and steps, outline normals, session versions ----------
+test('distinct palette: early colors differ a lot (Lab dE > 25)', () => {
+  for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) assert(deltaE(DISTINCT[i], DISTINCT[j]) > 25, DISTINCT[i] + ' ' + DISTINCT[j]);
+});
+test('auto color avoids the colors of nearby parts and the current color', () => {
+  const near = [{ color: DISTINCT[0], w: 1 }, { color: DISTINCT[1], w: 1 }];
+  const c = bestColor(near);
+  assert(deltaE(c, DISTINCT[0]) > 25 && deltaE(c, DISTINCT[1]) > 25, c);
+  assert(bestColor([], DISTINCT[0]) !== DISTINCT[0], 'must change away from the current color');
+});
+test('By part mode: touching parts get different colors', () => {
+  const m = makeModel();
+  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'part' }]);
+  // pins stand on the plate; the block touches the plate
+  const plate = byName(m, 'plate');
+  for (const n of ['pin', 'pin (2)', 'block']) assert(m.displayColor(byName(m, n)) !== m.displayColor(plate), n);
+  const cols = distinctColors(m, [byName(m, 'pin').id]);
+  assert(cols[0] !== m.displayColor(plate), 'auto color equals the plate color');
+});
+test('explode: distance mode, steps in order, overshoot above 100 %', () => {
+  const m = makeModel();
+  const [a, b] = [byName(m, 'pin'), byName(m, 'block')];
+  m.apply([
+    { kind: 'part', id: a.id, key: 'explodeDir', value: 'dist' }, { kind: 'part', id: a.id, key: 'explodeDist', value: 40 },
+    { kind: 'part', id: b.id, key: 'explodeDir', value: 'dist' }, { kind: 'part', id: b.id, key: 'explodeDist', value: -10 },
+    { kind: 'part', id: b.id, key: 'explodeStep', value: 1 },
+  ]);
+  assert(m.explodeSteps() === 2);
+  const along = (p) => dot(m.displacement(p), m.axisOf(p).dir);
+  m.apply([{ kind: 'global', id: '', key: 'explode', value: 0.5 }]);
+  near(along(a), 40, 1e-9, 'step 0 done at 50 %');
+  near(along(b), 0, 1e-9, 'step 1 not started');
+  m.apply([{ kind: 'global', id: '', key: 'explode', value: 0.75 }]);
+  near(along(b), -5, 1e-9, 'step 1 half way');
+  m.apply([{ kind: 'global', id: '', key: 'explode', value: 1 }]);
+  near(along(a), 40, 1e-9); near(along(b), -10, 1e-9);
+  m.apply([{ kind: 'part', id: a.id, key: 'offset', value: 5 }, { kind: 'global', id: '', key: 'explode', value: 1.5 }]);
+  near(along(a), 5 + 40 * 1.5, 1e-9, 'offset + distance, 150 %');
+});
+test('explode auto gap setting', () => {
+  const m = makeModel();
+  const p = byName(m, 'pin');
+  const t0 = Math.abs(m.explodeTarget(p));
+  m.apply([{ kind: 'global', id: '', key: 'explodeGap', value: 0.75 }]);
+  near(Math.abs(m.explodeTarget(p)) - t0, 0.5 * m.radius, 1e-9);
+});
+test('outline normals are unit length and shared at welded corners', () => {
+  const b = box(4, 3, 2);
+  const n = weldedNormals({ position: b.position, triangles: b.index, bboxMin: [-2, -1.5, -1], bboxMax: [2, 1.5, 1] });
+  for (let i = 0; i < n.length; i += 3) near(Math.hypot(n[i], n[i + 1], n[i + 2]), 1, 1e-6);
+  // corner (+,+,+) normal points outward in all three axes
+  const i = [...Array(8).keys()].find((k) => b.position[3 * k] > 0 && b.position[3 * k + 1] > 0 && b.position[3 * k + 2] > 0);
+  assert(n[3 * i] > 0.3 && n[3 * i + 1] > 0.3 && n[3 * i + 2] > 0.3);
+});
+test('session: newer file (unknown keys) loads, old field "pos" is also written', () => {
+  const m = makeModel();
+  const json = JSON.parse(JSON.stringify(serializeSession(m)));
+  assert(json.version === 2 && json.globals.section.planes.every((p) => typeof p.pos === 'number'), 'pos missing');
+  json.version = 9;
+  json.futureThing = { x: 1 };
+  json.globals.futureGlobal = 3;
+  json.parts[0].futurePartKey = 'x';
+  json.parts[0].offset = 7;
+  const r = sessionToChanges(m, json);
+  m.apply(r.changes);
+  assert(r.newer && m.parts[0].offset === 7 && !('futureGlobal' in m.globals) && !('futurePartKey' in m.parts[0]));
 });
 
 // ---- misc ----------------------------------------------------------------------------------

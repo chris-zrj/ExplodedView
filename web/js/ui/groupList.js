@@ -1,6 +1,7 @@
 // Left panel: user groups. A painted group colors its members in every color mode.
 import { h } from './dom.js';
 import { colorField } from './colorField.js';
+import { distinctColors } from '../colors.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -28,7 +29,8 @@ export class GroupList {
       const mk = (x) => [{ kind: 'group', id: g.id, key: 'color', value: x }, { kind: 'group', id: g.id, key: 'paint', value: true }];
       const col = colorField(g.color, { preview: (x) => le.preview(mk(x)), commit: (x) => le.commit(mk(x)), cancel: le.cancel, title: 'Group color (paints its parts)',
         auto: { label: 'No group color (parts keep theirs)', color: '#a0a0a0', active: !g.paint,
-          pick: () => this.app.change('Unpaint group', [{ kind: 'group', id: g.id, key: 'paint', value: false }]) } });
+          pick: () => this.app.change('Unpaint group', [{ kind: 'group', id: g.id, key: 'paint', value: false }]) },
+        distinct: () => distinctColors(model, members, true)[0] });
       const name = h('span', { class: 'name', title: 'Click: select the parts. Double-click: rename.' }, g.name);
       name.addEventListener('click', () => this.app.selection.set(members));
       name.addEventListener('dblclick', () => {

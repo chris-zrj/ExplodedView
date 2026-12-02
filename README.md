@@ -70,11 +70,30 @@ P capture, F fit, E edges, L labels, S section on/off, H hide, Shift+H show all,
 I isolate, G ghost others, Ctrl+A select all, Esc clear the selection or stop an
 axis pick. Double-click a name in the list to rename it.
 
-Colors: every color button opens a drop-down: **Automatic** (where it applies),
-standard colors (also steel, aluminum, brass, copper...), your recent colors, a
+Colors: every color button opens a drop-down: **Auto: distinct from nearby
+parts** (picks a color that is easy to tell apart from the parts around it),
+**Default** (group or color mode), distinct colors first, then metals (steel,
+aluminum, brass, copper...), grays, light and dark colors, your recent colors, a
 **Hex** box (`#FF8800`, `FF8800` or `#F80`, then Enter) and **More colors…**
 (system picker). Move the pointer over a color to see it at once; click to keep
 it; Esc goes back.
+
+Edit > **Auto color selected / all parts** does the same for many parts at once
+(one undo step). The **By part** color mode uses the same rule: parts that touch
+or are close get different colors; the same part far away may repeat a color.
+
+Selected parts get a blue glow around their outline (also seen through other
+parts). Screenshots leave it out unless you tick "Selection highlight" (Output).
+
+Explode: each part (or group) has an explode **Mode** (Auto, Auto + side, Auto −
+side, **Distance**, Do not move), a **Distance** (where it is at Explode 100 %:
+offset + distance) and a **Step** (Part tab). Steps move one after the other:
+step 0 first, then 1, and so on, on the slider and in the video. Easy way: set
+Explode to 0, drag parts where they must go, then click **Set from current
+place** (Part tab, for the selection) or **Set moved parts as exploded** (View tab,
+for all). Explode 0 % is then assembled and 100 % is your layout; above 100 %
+goes further. The View tab also sets the auto gap (in mm). The video can play
+explode and assemble, explode only, or assemble only.
 
 Camera: **Space** opens the view selector cube (6 faces, 12 edges, 8 corners). A
 small cube is also in the top-right corner. The views use the **model
@@ -197,12 +216,14 @@ file hash is not the same as the committed copy.
 
 ## Tests
 
-- `python run.py --tests` runs 43 unit tests in the browser: axis-drag math,
+- `python run.py --tests` runs 50 unit tests in the browser: axis-drag math,
   PCA and snap, rigid match (repeated parts), B-rep edges, hex colors, painted
   groups, label rules, command stack, reset session, session JSON round trip
   (also old files), plane positions and grid, hatch defaults, per-part traces,
-  ASME patterns, view cube regions, groups, reset, explode, file names.
-- `tools/e2e_check.py` runs 54 checks in headless Chrome with the real UI: load
+  ASME patterns, view cube regions, distinct colors (Lab distance, neighbors),
+  explode distances and steps, auto gap, outline normals, newer session files,
+  groups, reset, explode, file names.
+- `tools/e2e_check.py` runs 61 checks in headless Chrome with the real UI: load
   by drop, bad file error, mouse drag on the axis (GPU pick), reset one/all,
   opacity, color drop-down (preview, Esc, hex, Automatic), painted group, color
   modes, undo/redo, label drag, anchor drag, label text in the panel (live),
@@ -210,11 +231,26 @@ file hash is not the same as the committed copy.
   section caps, pick on a cap, clipped traces, per-part traces, phantom pattern,
   grid snap, Origin, per-part hatch, plane outline, Space cube, cube click, model
   frame, Normal to, orthographic, fixed scale (3.78 px/mm at 1:1 96 dpi), cut
-  selected only, reset/load session, WebM, cancel load, close model, 201-part
-  load. 54 of 54 passed.
+  selected only, reset/load session, WebM, cancel load, close model, explode
+  set from current place, explode 100 % place, explode steps, Auto distinct
+  color, selection glow (not in screenshots), cap on a part moved 600 mm,
+  201-part load. 61 of 61 passed.
 - `run.py` with Chrome `--app` under Xvfb: window closed → server stopped in
   9.7 s (window killed, heartbeat timeout) and 3.5 s (normal close). A page
   reload does not stop the server.
+
+## Session files and versions
+
+A session file has a `version` (now 2). The rules:
+
+- **Newer app, older file:** loads. Settings that did not exist then get their
+  defaults. (Tested with version 1 files.)
+- **Older app, newer file:** loads what that version knows; new settings are
+  skipped. Version 2 files also write the old plane position, so a version 1 app
+  still puts section planes in the right place. Things that version 1 does not
+  have (explode distances and steps, hatch, trace types, view frame) are not
+  used there.
+- When a file is newer than the app, the status bar says so.
 
 ## Known limits
 
@@ -246,6 +282,10 @@ file hash is not the same as the committed copy.
   width in pixels. ANSI33/38 dashes are close to, not exactly, the AutoCAD
   pattern files.
 - Fixed scale needs the orthographic view; the wheel zoom is off while it is on.
+- The selection glow pushes the part outline out along smoothed normals. On very
+  thin or concave parts the ring can be uneven by a pixel or two.
+- "By part" colors are made once per model (they stay the same while you move
+  parts). Edit > Auto color uses the current places.
 - The Windows shortcut and `run.pyw` were not tested on Windows (no Windows
   machine here). The Linux shortcut and the no-console mode were tested.
 - Labels are always on top of the model (no hiding behind parts). A label whose

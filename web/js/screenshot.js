@@ -55,6 +55,7 @@ export function captureCanvas(viewer, opt, annotations = null) {
     }
     viewer.helperRoot.visible = opt.helpers !== false;
     viewer.planeRoot.visible = !!opt.planes;
+    viewer.setSelectionHidden(!opt.selection);
     viewer.setHatchScale(want.w / Math.max(1, cssW));
     viewer.render();
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
@@ -80,6 +81,7 @@ export function captureCanvas(viewer, opt, annotations = null) {
     viewer.scene.background = oldBg;
     viewer.helperRoot.visible = oldHelpers;
     viewer.planeRoot.visible = true;
+    viewer.setSelectionHidden(false);
     viewer.setHatchScale(null);
     r.setClearColor(0x000000, oldClear);
     r.setPixelRatio(oldRatio);

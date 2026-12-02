@@ -3,6 +3,7 @@ import {
   add, sub, scale, dot, length, normalize, principalDirection, snapToGlobalAxis, rigidMatch,
   quatToMat3, mat3MulVec,
 } from './geomMath.js';
+import { partModeColors } from './colors.js';
 
 /** @typedef {import('./geomMath.js').Vec3} Vec3 */
 
@@ -26,7 +27,8 @@ import {
  *   id: string, index: number, name: string, srcName: string, treePath: string, nodeId: string,
  *   geometry: number, stepColor: string|null, color: string|null, opacity: number,
  *   axis: AxisSpec, offset: number, group: string|null, visible: boolean,
- *   explodeDir: 'auto'|'+'|'-'|'none', label: LabelSpec, cut: boolean, initialName: string,
+ *   explodeDir: 'auto'|'+'|'-'|'none'|'dist', explodeDist?: number|null, explodeStep?: number,
+ *   label: LabelSpec, cut: boolean, initialName: string,
  *   trace: boolean|null, hatch: HatchSpec|null,
  *   quat: number[], pos: Vec3, center: Vec3, autoDir: Vec3, autoSnapped: string|null, size: number
  * }} Part
@@ -36,7 +38,7 @@ import {
  * User group. All members move as one unit on the group axis.
  * paint = true: the group color is used for the members in every color mode.
  * @typedef {{id: string, name: string, color: string, paint?: boolean, axis: AxisSpec, offset: number,
- *   explodeDir: 'auto'|'+'|'-'|'none'}} Group
+ *   explodeDir: 'auto'|'+'|'-'|'none'|'dist', explodeDist?: number|null, explodeStep?: number}} Group
  */
 
 /**
@@ -113,6 +115,8 @@ export const defaultLabel = () => ({ text: null, show: null, dx: null, dy: null,
 /** Model-wide settings. All are undoable and saved in the session. */
 export const defaultGlobals = () => ({
   explode: 0,
+  // Auto explode: extra distance as a part of the model radius (0.25 = a quarter).
+  explodeGap: 0.25,
   globalOpacity: 1,
   colorMode: 'step',
   singleColor: '#8fa3bf',
@@ -298,7 +302,7 @@ export class AssemblyModel extends EventTarget {
     const p = {
       id: 'p' + this.parts.length, index: this.parts.length, name: srcName, srcName, treePath, nodeId,
       geometry: xf.geometry, stepColor: rgb ? linearToHex(rgb) : null, color: null, opacity: 1,
-      axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto',
+      axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto', explodeDist: null, explodeStep: 0,
       label: defaultLabel(), cut: true, initialName: srcName, trace: null, hatch: null,
       quat: xf.quat, pos: xf.pos, center: add(mat3MulVec(R, cLocal), xf.pos),
       autoDir: snap.dir, autoSnapped: snap.snapped,
@@ -353,15 +357,48 @@ export class AssemblyModel extends EventTarget {
 
   /** Explode offset (model units) of a unit for the global explode value. @param {Part|Group} u */
   explodeOffset(u) {
-    const e = this.globals.explode;
-    if (!e || u.explodeDir === 'none') return 0;
+    if (!this.globals.explode) return 0;
+    return this.explodeTarget(u) * this.explodeT(u);
+  }
+
+  /**
+   * Exploded distance of a unit at Explode 100% (signed, along its axis).
+   * 'dist': the distance you set. 'auto', '+', '-': away from the model center, plus a gap.
+   * @param {Part|Group} u
+   */
+  explodeTarget(u) {
+    if (u.explodeDir === 'none') return 0;
+    if (u.explodeDir === 'dist') return u.explodeDist ?? 0;
     const { dir } = this.axisOf(u);
     const proj = dot(sub(this.restCenter(u), this.center), dir);
     let sign = 0;
     if (u.explodeDir === '+') sign = 1;
     else if (u.explodeDir === '-') sign = -1;
     else if (Math.abs(proj) > 1e-6 * this.radius) sign = Math.sign(proj);
-    return e * sign * (Math.abs(proj) + 0.25 * this.radius);
+    return sign * (Math.abs(proj) + (this.globals.explodeGap ?? 0.25) * this.radius);
+  }
+
+  /** Number of explode steps (largest step + 1). Units move one step after the other. */
+  explodeSteps() {
+    if (this._steps === undefined) {
+      let mx = 0;
+      for (const p of this.parts) mx = Math.max(mx, this.unitOf(p).explodeStep || 0);
+      this._steps = mx + 1;
+    }
+    return this._steps;
+  }
+
+  /**
+   * How far a unit is along its explode move (0..1, more above 100 %).
+   * With steps: on the slider 0..100 %, step k moves in the k-th part of the range.
+   * @param {Part|Group} u
+   */
+  explodeT(u) {
+    const e = this.globals.explode;
+    const S = this.explodeSteps();
+    const base = Math.min(e, 1);
+    const t = S > 1 ? Math.max(0, Math.min(1, base * S - (u.explodeStep || 0))) : base;
+    return t + Math.max(0, e - 1);
   }
 
   /** Total move of a part from its rest position. @param {Part} p @returns {Vec3} */
@@ -377,7 +414,11 @@ export class AssemblyModel extends EventTarget {
     const mode = this.globals.colorMode;
     const g = p.group ? this.groups.get(p.group) : null;
     if (g && (g.paint || mode === 'group')) return g.color; // a painted group colors only its members
-    if (mode === 'part') return paletteColor(p.index);
+    if (mode === 'part') {
+      // Distinct colors; parts that touch get different ones. Made once (stable while you move parts).
+      if (!this._partColors) this._partColors = partModeColors(this);
+      return this._partColors.get(p.id) || paletteColor(p.index);
+    }
     if (mode === 'group') return p.stepColor || DEFAULT_PART_COLOR; // parts not in a group keep the STEP color
     if (mode === 'single') return this.globals.singleColor;
     if (mode === 'axis') {
@@ -409,6 +450,7 @@ export class AssemblyModel extends EventTarget {
    * @param {Change[]} changes
    */
   apply(changes) {
+    this._steps = undefined; // explode steps can change
     for (const c of changes) {
       const v = clone(c.value);
       if (c.kind === 'global') this.globals[c.key] = v;
@@ -515,7 +557,7 @@ export class AssemblyModel extends EventTarget {
     const out = [];
     for (const p of this.parts) {
       const init = { name: p.initialName, axis: defaultAxis(), offset: 0, color: null, opacity: 1, visible: true,
-        group: null, explodeDir: 'auto', label: defaultLabel(), cut: true, trace: null, hatch: null };
+        group: null, explodeDir: 'auto', explodeDist: null, explodeStep: 0, label: defaultLabel(), cut: true, trace: null, hatch: null };
       for (const [k, v] of Object.entries(init)) {
         if (JSON.stringify(p[k]) !== JSON.stringify(v)) out.push({ kind: 'part', id: p.id, key: k, value: v });
       }

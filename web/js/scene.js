@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import { featureEdges } from './edges.js';
+import { featureEdges, weldedNormals } from './edges.js';
 import { LINE_TYPES } from './partModel.js';
 
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
@@ -13,6 +13,7 @@ import { LINE_TYPES } from './partModel.js';
 const AXIS_COLOR = 0xff8c00;
 const PLANE_COLORS = [0xd03030, 0x20a040, 0x3060e0];
 const HIGHLIGHT = new THREE.Color(0x3060ff);
+const GLOW = 0x18a0ff; // selection outline
 const BLACK = new THREE.Color(0);
 const PICK_LAYER = 1;
 const PX_PER_MM = 96 / 25.4; // line patterns: mm on paper at 96 dpi
@@ -99,6 +100,16 @@ export class Viewer extends EventTarget {
     this.caps = new Map();
     this.planeVis = this.planes.map((_, i) => this._makePlaneVisual(i));
 
+    // Selection outline: [cut?] stencil masks, [cut?][inner, outer glow] rings.
+    this.outlineGeoms = new Map();
+    this.maskMats = [0, 1].map(() => new THREE.MeshBasicMaterial({
+      colorWrite: false, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
+      stencilZFail: THREE.ReplaceStencilOp, stencilFail: THREE.ReplaceStencilOp,
+    }));
+    this.ringMats = [0, 1].map(() => [[2.5, 1], [7, 0.3]].map(([w, o]) => makeRingMaterial(w, o)));
+    this.hideSelection = false; // screenshots: no selection highlight
+
     // Trace lines: [cut parts, other parts] x [visible part, hidden part].
     this.traces = [0, 1, 2, 3].map((i) => {
       const l = new LineSegments2(new LineSegmentsGeometry(), this._patternMat());
@@ -167,9 +178,43 @@ export class Viewer extends EventTarget {
   requestRender() { this._dirty = true; }
 
   render() {
+    this._updateClipRange();
     this._updatePatternScale();
     this.renderer.render(this.scene, this.camera);
     this.dispatchEvent(new Event('render'));
+  }
+
+  /** Box of all visible parts at their current (moved) places. */
+  sceneBox() {
+    if (!this._boxDirty && this._box) return this._box;
+    const box = new THREE.Box3(), b = new THREE.Box3();
+    for (const m of this.meshes.values()) {
+      if (!m.visible || !m.geometry.boundingBox) continue;
+      box.union(b.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld));
+    }
+    if (box.isEmpty()) box.set(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1));
+    this._box = box;
+    this._boxDirty = false;
+    return box;
+  }
+
+  /** Near/far planes from the current scene size, so parts moved far away are never cut off. */
+  _updateClipRange() {
+    if (!this.model) return;
+    const s = this.sceneBox().getBoundingSphere(new THREE.Sphere());
+    const r = s.radius * 1.15 + 1e-6;
+    const cam = this.camera;
+    // Distance along the view direction from the camera to the scene center.
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    const d = s.center.clone().sub(cam.position).dot(fwd);
+    let near, far;
+    if (cam === this.orthoCam) { near = d - r; far = d + r; } // orthographic: near may be < 0
+    else { far = d + r; near = Math.max(d - r, far * 1e-4); }
+    if (Math.abs(cam.near - near) > r * 1e-3 || Math.abs(cam.far - far) > r * 1e-3) {
+      cam.near = near;
+      cam.far = far;
+      cam.updateProjectionMatrix();
+    }
   }
 
   /** World units per CSS pixel at the orbit center. */
@@ -208,6 +253,7 @@ export class Viewer extends EventTarget {
     this.orthoCam.updateProjectionMatrix();
     // Fat lines: width in CSS pixels, so the resolution is the CSS size.
     for (const m of this.lineMats) m.resolution.set(w, h);
+    for (const pair of this.ringMats) for (const m of pair) m.uniforms.resolution.value.set(w, h);
     this.dispatchEvent(new Event('resize'));
     this.requestRender();
   }
@@ -422,6 +468,8 @@ export class Viewer extends EventTarget {
     }
     for (const g of this.geometries) g.dispose();
     for (const g of this.edgeGeoms.values()) g.dispose();
+    for (const g of this.outlineGeoms.values()) g.dispose();
+    this.outlineGeoms.clear();
     for (const c of this.caps.values()) { /** @type {THREE.Material} */ (c.cap.material).dispose(); c.pickMat.dispose(); }
     this.modelRoot.clear();
     this.capRoot.clear();
@@ -482,6 +530,7 @@ export class Viewer extends EventTarget {
   /** Update everything (after global changes). */
   updateAll() {
     if (!this.model) return;
+    this._boxDirty = true;
     this._applyFrameUp();
     this._updateSection();
     this._updateLineStyles();
@@ -495,12 +544,14 @@ export class Viewer extends EventTarget {
   /** @param {Iterable<string>} ids */
   updateParts(ids) {
     if (!this.model) return;
+    this._boxDirty = true;
     for (const id of ids) {
       const p = this.model.partById.get(id);
       if (p) this._updatePart(p);
     }
     this._updateHelpers();
     this._updateCaps();
+    this._updatePlanes();
     this.requestRender();
   }
 
@@ -528,7 +579,7 @@ export class Viewer extends EventTarget {
     mat.transparent = transparent;
     mat.opacity = op;
     mat.depthWrite = !transparent; // transparent parts do not hide parts behind them
-    const sel = this.selected.has(p.id);
+    const sel = this.selected.has(p.id) && !this.hideSelection;
     mat.emissive.copy(sel ? HIGHLIGHT : BLACK);
     mat.emissiveIntensity = sel ? 0.35 : 0;
     // Section: only parts with cut = true. Solid parts show front faces only (caps close them).
@@ -542,6 +593,48 @@ export class Viewer extends EventTarget {
     pm.clippingPlanes = clip;
     pm.clipIntersection = this.cutaway;
     this._updateEdges(p, mesh, cut, op);
+    this._updateOutline(p, mesh, cut, sel && p.visible);
+  }
+
+  /** Glow outline around a selected part (stencil mask + rings pushed out in screen space). */
+  _updateOutline(p, mesh, cut, on) {
+    let o = mesh.userData.outline;
+    if (!on) { if (o) for (const x of o) x.visible = false; return; }
+    if (!o) {
+      let g = this.outlineGeoms.get(p.geometry);
+      if (!g) {
+        const src = this.geometries[p.geometry];
+        g = new THREE.BufferGeometry();
+        g.setAttribute('position', src.getAttribute('position'));
+        g.setIndex(src.getIndex());
+        g.setAttribute('oNormal', new THREE.BufferAttribute(weldedNormals(/** @type {AssemblyModel} */ (this.model).geometries[p.geometry]), 3));
+        g.boundingSphere = src.boundingSphere;
+        g.boundingBox = src.boundingBox;
+        this.outlineGeoms.set(p.geometry, g);
+      }
+      const mask = new THREE.Mesh(src0(this, p), this.maskMats[0]);
+      const outer = new THREE.Mesh(g, this.ringMats[0][1]);
+      const inner = new THREE.Mesh(g, this.ringMats[0][0]);
+      mask.renderOrder = 1e6;
+      outer.renderOrder = 1e6 + 1;
+      inner.renderOrder = 1e6 + 2;
+      o = [mask, outer, inner];
+      for (const x of o) { x.raycast = () => {}; x.frustumCulled = false; mesh.add(x); }
+      mesh.userData.outline = o;
+    }
+    const c = cut ? 1 : 0;
+    o[0].material = this.maskMats[c];
+    o[1].material = this.ringMats[c][1];
+    o[2].material = this.ringMats[c][0];
+    for (const x of o) x.visible = true;
+  }
+
+  /** Hide the selection look (for screenshots) or show it again. @param {boolean} hide */
+  setSelectionHidden(hide) {
+    if (this.hideSelection === hide) return;
+    this.hideSelection = hide;
+    if (this.model) for (const p of this.model.parts) this._updatePart(p);
+    this._updateCaps();
   }
 
   /** @param {Part} p */
@@ -581,6 +674,13 @@ export class Viewer extends EventTarget {
       m.clippingPlanes = c === 1 ? this.activePlanes : null;
       m.clipIntersection = this.cutaway;
       m.needsUpdate = true;
+    }
+    for (let c = 0; c < 2; c++) {
+      for (const m of [this.maskMats[c], ...this.ringMats[c]]) {
+        m.clippingPlanes = c === 1 ? this.activePlanes : null;
+        m.clipIntersection = this.cutaway;
+        m.needsUpdate = true;
+      }
     }
     const t = this.model ? this.model.globals.traces : null;
     if (!t) return;
@@ -675,7 +775,10 @@ export class Viewer extends EventTarget {
       pl.projectPoint(c, g.position);
       // Plane axes: the two other global axes; the outline is the model box on the plane (+6 %).
       const a = [[1, 2], [0, 2], [0, 1]][k];
-      const ext = (j) => (model.bboxMax[j] - model.bboxMin[j]) * 1.06 + model.radius * 0.02;
+      const sb = this.sceneBox();
+      sb.getCenter(c);
+      pl.projectPoint(c, g.position);
+      const ext = (j) => (sb.max.getComponent(j) - sb.min.getComponent(j)) * 1.06 + model.radius * 0.02;
       const u = new THREE.Vector3(); u.setComponent(a[0], 1);
       const v = new THREE.Vector3(); v.setComponent(a[1], 1);
       const n = new THREE.Vector3().crossVectors(u, v);
@@ -706,8 +809,9 @@ export class Viewer extends EventTarget {
           capMat.color.set(model.globals.section.capColor || model.displayColor(p));
           capMat.clippingPlanes = this.capClip[i];
           c.pickMat.clippingPlanes = this.capClip[i];
-          capMat.emissive.copy(this.selected.has(p.id) ? HIGHLIGHT : BLACK);
-          capMat.emissiveIntensity = this.selected.has(p.id) ? 0.35 : 0;
+          const selCap = this.selected.has(p.id) && !this.hideSelection;
+          capMat.emissive.copy(selCap ? HIGHLIGHT : BLACK);
+          capMat.emissiveIntensity = selCap ? 0.35 : 0;
           // Hatch: lines in the plane, in model units; line width in pixels.
           const hu = capMat.userData.hatch;
           const ax = { x: 0, y: 1, z: 2 }[model.globals.section.planes[i].axis] ?? i;
@@ -719,11 +823,11 @@ export class Viewer extends EventTarget {
           hu.hWidth.value = hatch.width * (this._hatchScale ?? this.renderer.getPixelRatio());
           hu.hU.value.set(0, 0, 0).setComponent(a[0], 1);
           hu.hV.value.set(0, 0, 0).setComponent(a[1], 1);
-          // Big quad on the plane, at the model center.
-          const ctr = new THREE.Vector3(...model.center);
+          // Quad on the plane at this part (so a part far from the model center still gets its cap).
+          const ctr = box.getCenter(new THREE.Vector3());
           pl.projectPoint(ctr, c.cap.position);
           c.cap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), pl.normal.clone().negate());
-          c.cap.scale.setScalar(model.radius * 4);
+          c.cap.scale.setScalar(box.getSize(new THREE.Vector3()).length() * 1.2 + 1e-6);
           // Order: back faces, front faces, cap; one after the other.
           c.back.renderOrder = 10 + 3 * k;
           c.front.renderOrder = 11 + 3 * k;
@@ -948,6 +1052,48 @@ export class Viewer extends EventTarget {
     const c = this.renderer.domElement;
     return { x: ((v.x + 1) / 2) * c.clientWidth, y: ((1 - v.y) / 2) * c.clientHeight, front: v.z < 1 && v.z > -1 };
   }
+}
+
+/** The part's own geometry (the stencil mask needs no extra attribute). */
+function src0(v, p) { return v.geometries[p.geometry]; }
+
+/**
+ * Outline ring: the part pushed out by a fixed number of screen pixels along smooth normals,
+ * drawn only where the stencil mask (the part itself) is not, so only a ring shows.
+ * @param {number} width CSS pixels @param {number} opacity
+ */
+function makeRingMaterial(width, opacity) {
+  return new THREE.ShaderMaterial({
+    uniforms: { color: { value: new THREE.Color(GLOW) }, opacity: { value: opacity }, width: { value: width }, resolution: { value: new THREE.Vector2(1, 1) } },
+    vertexShader: `
+      #include <common>
+      #include <clipping_planes_pars_vertex>
+      attribute vec3 oNormal;
+      uniform float width;
+      uniform vec2 resolution;
+      void main() {
+        #include <begin_vertex>
+        #include <project_vertex>
+        vec3 vn = normalize( normalMatrix * oNormal );
+        vec4 cn = projectionMatrix * vec4( vn, 0.0 );
+        vec2 d = cn.xy;
+        float l = length( d );
+        d = l > 1e-6 ? d / l : vec2( 0.0 );
+        gl_Position.xy += d * width * 2.0 / resolution * gl_Position.w;
+        #include <clipping_planes_vertex>
+      }`,
+    fragmentShader: `
+      #include <clipping_planes_pars_fragment>
+      uniform vec3 color;
+      uniform float opacity;
+      void main() {
+        #include <clipping_planes_fragment>
+        gl_FragColor = vec4( color, opacity );
+      }`,
+    transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, clipping: true,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+  });
 }
 
 /** Cap material with procedural hatch lines (ANSI patterns) mixed in after lighting. */

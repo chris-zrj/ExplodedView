@@ -1,0 +1,132 @@
+// Distinct colors for parts: a palette of colors that are easy to tell apart, and a choice
+// that avoids the colors of nearby parts. Pure functions, no DOM, no three.js.
+import { quatToMat3, mat3MulVec } from './geomMath.js';
+
+/** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
+/** @typedef {import('./partModel.js').Change} Change */
+
+// Kelly's colors of maximum contrast (no white, black, gray), in an order for shaded 3D parts:
+// the first colors differ the most. Then a few more.
+export const DISTINCT = [
+  '#0067a5', '#f38400', '#008856', '#be0032', '#875692', '#f3c300', '#a1caf1', '#e68fac', '#8db600', '#604e97',
+  '#f99379', '#882d17', '#dcd300', '#b3446c', '#c2b280', '#e25822', '#00a0a0', '#f6a600', '#2b3d26', '#654522',
+];
+
+/** sRGB hex to CIE Lab (D65). @param {string} hex @returns {number[]} */
+export function hexToLab(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  const X = (0.4124 * lin[0] + 0.3576 * lin[1] + 0.1805 * lin[2]) / 0.95047;
+  const Y = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  const Z = (0.0193 * lin[0] + 0.1192 * lin[1] + 0.9505 * lin[2]) / 1.08883;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+}
+
+/** Color difference (CIE76). @param {string} a @param {string} b */
+export function deltaE(a, b) {
+  const p = hexToLab(a), q = hexToLab(b);
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/** World boxes of all parts at their current places. @param {AssemblyModel} model @returns {number[][]} [minx,miny,minz,maxx,maxy,maxz] */
+export function partBoxes(model) {
+  return model.parts.map((p) => {
+    const g = model.geometries[p.geometry];
+    const R = quatToMat3(p.quat);
+    const d = model.displacement(p);
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const x of [g.bboxMin[0], g.bboxMax[0]]) for (const y of [g.bboxMin[1], g.bboxMax[1]]) for (const z of [g.bboxMin[2], g.bboxMax[2]]) {
+      const w = mat3MulVec(R, [x, y, z]);
+      for (let k = 0; k < 3; k++) {
+        const v = w[k] + p.pos[k] + d[k];
+        b[k] = Math.min(b[k], v);
+        b[k + 3] = Math.max(b[k + 3], v);
+      }
+    }
+    return b;
+  });
+}
+
+/** Gap between two boxes (0 if they touch or overlap). */
+function gap(a, b) {
+  let s = 0;
+  for (let k = 0; k < 3; k++) {
+    const d = Math.max(0, a[k] - b[k + 3], b[k] - a[k + 3]);
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+
+/**
+ * Nearby parts of a set of parts, with weights (close = heavy).
+ * @param {AssemblyModel} model @param {number[][]} boxes @param {Set<number>} idx part indexes of the set
+ * @returns {{i: number, w: number}[]}
+ */
+export function neighbors(model, boxes, idx) {
+  const R = model.radius;
+  const out = [];
+  for (let j = 0; j < boxes.length; j++) {
+    if (idx.has(j) || !model.parts[j].visible) continue;
+    let gmin = Infinity;
+    for (const i of idx) gmin = Math.min(gmin, gap(boxes[i], boxes[j]));
+    if (gmin < 0.5 * R) out.push({ i: j, w: 1 / (1 + gmin / (0.05 * R)) });
+  }
+  return out.sort((a, b) => b.w - a.w).slice(0, 14);
+}
+
+/**
+ * Best palette color: far from the colors of the neighbors (weighted), early palette colors first.
+ * @param {{color: string, w: number}[]} near @param {string|null} avoid a color to change away from
+ * @param {string[]} [palette]
+ */
+export function bestColor(near, avoid = null, palette = DISTINCT) {
+  let best = palette[0], bestCost = Infinity;
+  palette.forEach((c, k) => {
+    if (avoid && deltaE(c, avoid) < 12) return;
+    let cost = 0.6 * k;
+    for (const n of near) cost += n.w * Math.max(0, 55 - deltaE(c, n.color));
+    if (cost < bestCost) { bestCost = cost; best = c; }
+  });
+  return best;
+}
+
+/**
+ * Changes that give each part (or the set, as one) a color unlike the parts near it.
+ * @param {AssemblyModel} model @param {string[]} ids @param {boolean} asOne one color for all (a group)
+ * @returns {string[]} colors, one per id (or one if asOne)
+ */
+export function distinctColors(model, ids, asOne = false) {
+  const boxes = partBoxes(model);
+  const index = new Map(model.parts.map((p, i) => [p.id, i]));
+  const shown = new Map(model.parts.map((p) => [p.id, model.displayColor(p)]));
+  const sets = asOne ? [ids] : ids.map((id) => [id]);
+  const out = [];
+  for (const set of sets) {
+    const idx = new Set(set.map((id) => /** @type {number} */ (index.get(id))));
+    const near = neighbors(model, boxes, idx).map((n) => ({ color: /** @type {string} */ (shown.get(model.parts[n.i].id)), w: n.w }));
+    const c = bestColor(near, shown.get(set[0]) || null);
+    out.push(c);
+    for (const id of set) shown.set(id, c); // the next part sees this color
+  }
+  return out;
+}
+
+/**
+ * Colors for "By part" mode: neighbors differ. Greedy, parts with most neighbors first.
+ * @param {AssemblyModel} model @returns {Map<string, string>}
+ */
+export function partModeColors(model) {
+  const boxes = partBoxes(model);
+  const nb = model.parts.map((_, i) => neighbors(model, boxes, new Set([i])));
+  const order = model.parts.map((_, i) => i).sort((a, b) => nb[b].length - nb[a].length || a - b);
+  const col = new Map();
+  for (const i of order) {
+    const near = nb[i].filter((n) => col.has(n.i)).map((n) => ({ color: col.get(n.i), w: n.w }));
+    col.set(i, bestColor(near));
+  }
+  return new Map(model.parts.map((p, i) => [p.id, col.get(i)]));
+}

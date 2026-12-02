@@ -96,6 +96,23 @@ export class DisplayPanel {
     fsS.append(h('div', { class: 'note' }, 'Screenshot scale 2x gives twice the pixels per unit. Print at the dpi above to get the drawing scale.'));
     el.append(fsS);
 
+    // ---- Explode (model setting)
+    const fsX = h('fieldset', {}, h('legend', {}, 'Explode'));
+    if (m) {
+      const unit = m.units.split(' ')[0];
+      fsX.append(field('Auto gap', num(+(m.globals.explodeGap * m.radius).toFixed(2), { min: 0, step: 'any', style: { width: '72px' } },
+        (x) => app.change('Explode gap', [{ kind: 'global', id: '', key: 'explodeGap', value: Math.max(0, x || 0) / m.radius }])), h('span', {}, unit)));
+      fsX.append(h('div', { class: 'note' }, `Steps: ${m.explodeSteps()}. Set distance and step per part in the Part tab.`));
+      fsX.append(h('div', { class: 'btn-row' },
+        h('button', { title: 'Drag parts to their exploded places, then click: all moved parts keep these places as their exploded places',
+          onclick: () => app.setExplodeFromCurrent(null) }, 'Set moved parts as exploded'),
+        h('button', { title: 'All parts: automatic distance, step 0', onclick: () => app.change('Explode all auto', m.parts.flatMap((p) => {
+          const u = m.unitOf(p); const ref = { kind: 'center' in u ? 'part' : 'group', id: u.id };
+          return [{ ...ref, key: 'explodeDir', value: 'auto' }, { ...ref, key: 'explodeDist', value: null }, { ...ref, key: 'explodeStep', value: 0 }];
+        })) }, 'All auto')));
+    } else fsX.append(h('div', { class: 'note' }, 'No model.'));
+    el.append(fsX);
+
     // ---- Color
     const fsCol = h('fieldset', {}, h('legend', {}, 'Color'));
     const mode = /** @type {HTMLSelectElement} */ (h('select', { disabled: !m },

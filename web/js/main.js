@@ -4,6 +4,7 @@ import { Viewer } from './scene.js';
 import { Annotations } from './annotations.js';
 import { ViewCube } from './viewCube.js';
 import { colorField } from './ui/colorField.js';
+import { distinctColors } from './colors.js';
 import { CommandStack, SetPropsCommand } from './commands.js';
 import { AxisDragController, axisFromFace, axisFromTwoPoints } from './axisDrag.js';
 import { serializeSession, sessionToChanges } from './session.js';
@@ -353,9 +354,44 @@ export class App {
    * @param {string} label @param {string} value @param {(hex: string) => Change[]} make
    * @param {any} [auto] see colorField
    */
-  colorEdit(label, value, make, auto) {
+  colorEdit(label, value, make, auto, distinct) {
     const le = this.liveEdit(label);
-    return colorField(value, { preview: (x) => le.preview(make(x)), commit: (x) => le.commit(make(x)), cancel: le.cancel, auto });
+    return colorField(value, { preview: (x) => le.preview(make(x)), commit: (x) => le.commit(make(x)), cancel: le.cancel, auto, ...(distinct || {}) });
+  }
+
+  /**
+   * Make the current places the exploded places: drag parts where you want them, then use this.
+   * The move goes into the explode distance (offset becomes 0), so Explode 0 % is assembled and
+   * the slider moves the parts to these places.
+   * @param {any[]|null} units null = all units that are moved now
+   */
+  setExplodeFromCurrent(units = null) {
+    const m = this.model;
+    if (!m) return;
+    const all = new Set(m.parts.map((p) => m.unitOf(p)));
+    const list = units || [...all].filter((u) => Math.abs(u.offset + m.explodeOffset(u)) > 1e-9);
+    if (!list.length) { this.status('No moved parts. Drag parts to their exploded places first.'); return; }
+    let toFull = false;
+    /** @type {Change[]} */
+    const ch = [];
+    for (const u of list) {
+      const ref = { kind: /** @type {any} */ ('center' in u ? 'part' : 'group'), id: u.id };
+      const t = m.explodeT(u);
+      const total = u.offset + m.explodeOffset(u);
+      const dist = t > 1e-3 ? total / t : u.offset;
+      if (t <= 1e-3) toFull = true;
+      ch.push({ ...ref, key: 'explodeDir', value: 'dist' }, { ...ref, key: 'explodeDist', value: dist }, { ...ref, key: 'offset', value: 0 });
+    }
+    this.change(list.length > 1 ? 'Set exploded places' : 'Set exploded place', ch);
+    this.status(`${list.length} exploded place${list.length > 1 ? 's' : ''} set.` + (toFull ? ' Explode 100 % shows them; 0 % is assembled.' : ''));
+  }
+
+  /** Give parts colors that differ from the parts near them (one undo step). @param {string[]} ids */
+  autoColor(ids) {
+    const m = this.model;
+    if (!m || !ids.length) return;
+    const cols = distinctColors(m, ids);
+    this.change(ids.length > 1 ? 'Auto colors' : 'Auto color', ids.map((id, i) => ({ kind: 'part', id, key: 'color', value: cols[i] })));
   }
 
   /** Slider/picker: preview on 'input', one command on 'change'. @param {HTMLInputElement} input @param {string} label @param {() => Change[]} make */
@@ -494,7 +530,7 @@ export class App {
     const group = {
       id, name: 'Group ' + n, color: paletteColor(n * 5 + 2), paint: false,
       axis: first ? clone(m.unitOf(first).axis) : defaultAxis(),
-      offset: 0, explodeDir: 'auto',
+      offset: 0, explodeDir: 'auto', explodeDist: null, explodeStep: 0,
     };
     // A group axis 'auto' uses the first member's PCA axis.
     this.change('Make group', [
@@ -534,7 +570,8 @@ export class App {
     this.display.bookmarks = r.bookmarks;
     this.display.renderBookmarks();
     const warn = json.model && json.model !== m.fileName ? ` (saved for "${json.model}")` : '';
-    this.status(`Session loaded${warn}: ${r.matched} parts matched` + (r.missing.length ? `, ${r.missing.length} not found` : '') + '.');
+    this.status(`Session loaded${warn}: ${r.matched} parts matched` + (r.missing.length ? `, ${r.missing.length} not found` : '') + '.'
+      + (r.newer ? ' The file is from a newer version: settings this version does not know were skipped.' : ''));
   }
 
   // ------------------------------------------------------------ 3D picking
@@ -748,6 +785,8 @@ export class App {
         '-',
         { label: 'Reset selected positions', enabled: sel, action: () => this.resetSelected() },
         { label: 'Reset all positions', enabled: has, action: () => this.resetAll() },
+        { label: 'Auto color selected (distinct)', enabled: sel, action: () => this.autoColor([...this.selection.ids]) },
+        { label: 'Auto color all parts (distinct)', enabled: has, action: () => this.model && this.autoColor(this.model.parts.map((p) => p.id)) },
         { label: 'Reset all colors', enabled: has, action: () => this.resetColors() },
       ] },
       { title: 'View', items: [

@@ -1,6 +1,7 @@
 // Part tab: properties of the selected part(s). Edits go through app.change / app.liveEdit (commands).
 import { h, field, fmt } from './dom.js';
 import { defaultLabel, HATCH_TYPES } from '../partModel.js';
+import { distinctColors } from '../colors.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -110,11 +111,6 @@ export class PropsPanel {
       app.change('Set offset', units.map((x) => ({ ...uref(x), key: 'offset', value: x === u ? v : x.offset + delta })));
     });
     fsMove.append(field('Offset', off, h('span', {}, model.units.split(' ')[0])));
-    const ex = /** @type {HTMLSelectElement} */ (h('select', { title: 'Direction for Explode' },
-      ...[['auto', 'Auto (away from center)'], ['+', 'Plus (+)'], ['-', 'Minus (−)'], ['none', 'Do not move']]
-        .map(([v, t]) => h('option', { value: v, selected: u.explodeDir === v }, t))));
-    ex.addEventListener('change', () => app.change('Explode direction', units.map((x) => ({ ...uref(x), key: 'explodeDir', value: ex.value }))));
-    fsMove.append(field('Explode dir', ex));
     const tr = /** @type {HTMLSelectElement} */ (h('select', { title: 'Trace line from the start position' },
       ...[['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']]
         .map(([v, t]) => h('option', { value: v, selected: (p.trace === null || p.trace === undefined ? '' : p.trace ? '1' : '0') === v }, t))));
@@ -125,6 +121,33 @@ export class PropsPanel {
       h('button', { onclick: () => app.viewer.fit(ids) }, 'Zoom to'),
       h('button', { onclick: () => app.setVisible(ids, false) }, 'Hide'),
       h('button', { onclick: () => app.isolate() }, 'Isolate')));
+
+    // ---- Explode (where the part goes at Explode 100 %)
+    const fsEx = h('fieldset', {}, h('legend', {}, 'Explode'));
+    const ex = /** @type {HTMLSelectElement} */ (h('select', { title: 'Where the part goes when you explode' },
+      ...[['auto', 'Auto (away from center)'], ['+', 'Auto, + side'], ['-', 'Auto, − side'], ['dist', 'Distance (set below)'], ['none', 'Do not move']]
+        .map(([v, t]) => h('option', { value: v, selected: u.explodeDir === v }, t))));
+    ex.addEventListener('change', () => app.change('Explode mode', units.flatMap((x) => [
+      { ...uref(x), key: 'explodeDir', value: ex.value },
+      // Distance mode starts from the auto distance, so the part does not jump.
+      ...(ex.value === 'dist' && (x.explodeDist === null || x.explodeDist === undefined) ? [{ ...uref(x), key: 'explodeDist', value: model.explodeTarget(x) }] : []),
+    ])));
+    fsEx.append(field('Mode', ex));
+    const tgt = model.explodeTarget(u);
+    const dist = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step, value: fmt(tgt, 3), title: 'Signed distance along the axis at Explode 100 %' }));
+    dist.addEventListener('change', () => {
+      const v = parseFloat(dist.value);
+      if (!isFinite(v)) return;
+      app.change('Explode distance', units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: v }]));
+    });
+    fsEx.append(field('Distance', dist, h('span', {}, model.units.split(' ')[0])));
+    const stepIn = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, max: 99, step: 1, value: u.explodeStep || 0, title: 'Order: step 0 moves first, then 1, ...' }));
+    stepIn.addEventListener('change', () => app.change('Explode step', units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.max(0, Math.min(99, Math.round(Number(stepIn.value) || 0))) }))));
+    fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()} (0 = first)`)));
+    fsEx.append(h('div', { class: 'btn-row' },
+      h('button', { title: 'Drag the part where it should be when exploded, then click: that place becomes its exploded place', onclick: () => app.setExplodeFromCurrent(units) }, 'Set from current place'),
+      h('button', { title: 'Back to the automatic distance', onclick: () => app.change('Explode auto', units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'auto' }, { ...uref(x), key: 'explodeDist', value: null }])) }, 'Auto')));
+    fsEx.append(h('div', { class: 'note' }, 'At Explode 100 % the part is at Offset + Distance. With steps, the slider moves step 0 first, then step 1, ...'));
 
     // ---- Look
     const fsLook = h('fieldset', {}, h('legend', {}, 'Look'));
@@ -139,8 +162,10 @@ export class PropsPanel {
     const allAuto = parts.every((q) => !q.color);
     fsLook.append(field('Color', app.colorEdit('Color', model.displayColor(p),
       (hex) => ids.map((id) => ({ kind: 'part', id, key: 'color', value: hex })),
-      { label: 'Automatic (group or color mode)', color: autoColor, active: allAuto,
-        pick: () => app.change('Automatic color', ids.map((id) => ({ kind: 'part', id, key: 'color', value: null }))) })));
+      { label: 'Default (group or color mode)', color: autoColor, active: allAuto,
+        pick: () => app.change('Default color', ids.map((id) => ({ kind: 'part', id, key: 'color', value: null }))) },
+      // Auto: a color unlike the nearby parts (each selected part gets its own).
+      { distinct: () => distinctColors(model, ids)[0], distinctPick: multi ? () => app.autoColor(ids) : undefined })));
     this.el.append(fsPart);
 
     // ---- Section (per part)
@@ -172,7 +197,7 @@ export class PropsPanel {
       fsSec.append(h('div', { class: 'note' }, `Uses the default: ${hs.on ? hs.type.toUpperCase() + ', ' + fmt(hs.angle, 0) + '°' : 'no hatch'}.`));
     }
 
-    if (this.app._focusLabel) { this.el.append(fsLab, fsMove, fsLook, fsSec); } else { this.el.append(fsMove, fsLook, fsSec, fsLab); }
+    if (this.app._focusLabel) { this.el.append(fsLab, fsMove, fsEx, fsLook, fsSec); } else { this.el.append(fsMove, fsEx, fsLook, fsSec, fsLab); }
     const focus = this.app._focusLabel;
     this.app._focusLabel = null;
     if (focus && !multi) {

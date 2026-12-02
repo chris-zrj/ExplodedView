@@ -108,18 +108,18 @@ async def main():
         col = lambda: pg.evaluate(f"[app.model.partById.get('{ids[0]}').color, app.viewer.meshes.get('{ids[0]}').material.color.getHexString()]")
         c0 = await col()
         await pg.locator("#props .cf-button").first.click()
-        await pg.locator(".cf-pop .cf-cell[title*='#FF0000']").first.hover()
+        await pg.locator(".cf-pop .cf-cell[title*='#BE0032']").first.hover()
         cprev = await col()
         await pg.keyboard.press("Escape")
         cesc = await col()
-        check("color hover previews, Esc goes back (no undo step)", cprev[1] == "ff0000" and cesc == c0 and await pg.evaluate("app.stack.undoList.at(-1).label") == "Opacity", [c0, cprev, cesc])
+        check("color hover previews, Esc goes back (no undo step)", cprev[1] == "be0032" and cesc == c0 and await pg.evaluate("app.stack.undoList.at(-1).label") == "Opacity", [c0, cprev, cesc])
         await pg.locator("#props .cf-button").first.click()
         await pg.fill(".cf-pop .cf-hex input", "#12a")
         await pg.keyboard.press("Enter")
         c = await col()
         check("hex in the drop-down sets the part color (#12a -> #1122aa)", c[0] == "#1122aa" and c[1] == "1122aa", c)
         await pg.locator("#props .cf-button").first.click()
-        await pg.locator(".cf-pop .cf-auto").click()
+        await pg.locator(".cf-pop .cf-auto:not(.cf-distinct)").click()
         ca = await col()
         check("Automatic clears the part color", ca[0] is None and ca[1] == c0[1], ca)
         await pg.locator("#props .cf-button").first.click()
@@ -132,7 +132,12 @@ async def main():
         before = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
         await mode("part")
         after = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
-        check("color mode 'By part' updates colors", len(set(after[1:])) == len(after) - 1 and after != before)
+        nm = await pg.evaluate("app.model.parts.map(p => p.name)")
+        cmap = dict(zip(nm, after))
+        touching = [('bolt_M10x90', 'washer_M10'), ('washer_M10', 'top_plate'), ('nut_M10', 'base_plate'), ('spacer_tube', 'top_plate'),
+                    ('spacer_tube', 'base_plate'), ('shaft', 'top_plate'), ('base_plate', 'top_plate')]
+        check("color mode 'By part': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
+              [(a, b) for a, b in touching if cmap[a] == cmap[b]])
         for m in ["axis", "single", "group", "step"]:
             await mode(m)
 
@@ -279,6 +284,42 @@ async def main():
         check("section plane outline shows", await pg.evaluate("app.viewer.planeVis[2].visible"))
         await pg.evaluate("app.setGlobal('s','section',{planes: app.model.globals.section.planes.map(p => ({...p, on:false}))}); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0}])")
 
+        # --- explode: distance, set from current place, steps
+        await pg.evaluate("app.resetAll(); app.setGlobal('s','section',{planes: app.model.globals.section.planes.map(p => ({...p, on:false}))})")
+        nutp = await pg.evaluate("app.model.parts.find(p => p.name === 'nut_M10 (2)').id")
+        await pg.evaluate(f"app.selection.set(['{nutp}'], '{nutp}'); app.change('mv', [{{kind:'part', id:'{nutp}', key:'offset', value:-123.4}}]); app.setExplodeFromCurrent(app.selectedUnits())")
+        ex = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{nutp}'); return [p.explodeDir, p.explodeDist, p.offset]; }})()")
+        check("Set from current place: distance = the move, offset 0", ex == ['dist', -123.4, 0], ex)
+        await pg.evaluate("app.change('ex', [{kind:'global', id:'', key:'explode', value: 1}])")
+        al = await pg.evaluate(f"(() => {{ const m = app.model, p = m.partById.get('{nutp}'); const d = m.displacement(p), a = m.axisOf(p).dir; return d[0]*a[0]+d[1]*a[1]+d[2]*a[2]; }})()")
+        check("Explode 100 % puts the part at its set place", abs(al + 123.4) < 1e-6, al)
+        await pg.evaluate(f"app.change('st', [{{kind:'part', id:'{nutp}', key:'explodeStep', value: 1}}]); app.change('ex', [{{kind:'global', id:'', key:'explode', value: 0.5}}])")
+        al2 = await pg.evaluate(f"(() => {{ const m = app.model, p = m.partById.get('{nutp}'); const d = m.displacement(p); return Math.hypot(...d); }})()")
+        check("explode step 1 has not started at 50 %", al2 < 1e-9, al2)
+        await pg.evaluate("app.change('ex', [{kind:'global', id:'', key:'explode', value: 0}])")
+
+        # --- distinct auto color, selection glow (not in screenshots)
+        await pg.evaluate(f"app.showTab('part'); app.selection.set(['{nutp}'], '{nutp}')")
+        await pg.wait_for_timeout(150)
+        before_c = await pg.evaluate(f"app.model.displayColor(app.model.partById.get('{nutp}'))")
+        await pg.locator("#props .cf-button").first.click()
+        await pg.locator(".cf-pop .cf-distinct").click()
+        after_c = await pg.evaluate(f"app.model.partById.get('{nutp}').color")
+        check("Auto distinct color sets a new palette color", after_c and after_c != before_c, [before_c, after_c])
+        glow = await pg.evaluate(f"(() => {{ const o = app.viewer.meshes.get('{nutp}').userData.outline; return !!o && o.every(x => x.visible); }})()")
+        check("selected part has the glow outline", glow)
+        await pg.evaluate("app.capture.selHl.checked = false")
+        hid = await pg.evaluate("""(async () => { let seen = null; const v = app.viewer; const f = () => { seen = v.hideSelection; }; v.addEventListener('render', f, {once: true});
+            await app.capture.capture(); return seen; })()""")
+        check("selection highlight is hidden in screenshots (default)", hid is True and await pg.evaluate("app.viewer.hideSelection") is False, hid)
+
+        # --- far part still gets its section cap
+        sh2 = await pg.evaluate("app.model.parts.find(p => p.name === 'shaft').id")
+        await pg.evaluate(f"app.change('far', [{{kind:'part', id:'{sh2}', key:'axis', value:{{mode:'x', dir:[1,0,0], origin:null, flip:false}}}}, {{kind:'part', id:'{sh2}', key:'offset', value: 600}}]); app.setGlobal('s','section',{{planes:[{{axis:'x',on:false,at:null,flip:false}},{{axis:'y',on:true,at:0,flip:false}},{{axis:'z',on:false,at:null,flip:false}}]}})")
+        fc = await pg.evaluate(f"[...app.viewer.caps.entries()].some(([k, c]) => k.startsWith('{sh2}|') && c.cap.visible && c.cap.position.distanceTo(app.viewer.meshes.get('{sh2}').getWorldPosition(c.cap.position.clone())) < 200)")
+        check("part moved 600 mm still gets a cap at the part", fc)
+        await pg.evaluate("app.resetSession()")
+
         # --- camera: view cube, Space, frame, normal to, ortho, fixed scale
         await pg.evaluate("document.activeElement.blur(); app.viewer.setView('iso')")
         await pg.keyboard.press("Space")
@@ -312,7 +353,7 @@ async def main():
         await pg.screenshot(path=os.path.join(TMP, "dark.png"))
         await pg.evaluate("app.setViewOption({supersample: false}); app.applyTheme('classic');")
         rt = await pg.evaluate("""() => { const strip = (o) => { o = JSON.parse(JSON.stringify(o)); delete o.camera; return JSON.stringify(o); };
-            const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
+            app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
             app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
         check("reset session, then load session restores everything (labels, section, groups)", rt[0] and rt[1], rt)
         await pg.evaluate("app.capture.secs.innerHTML = '<option value=1>1</option>'")

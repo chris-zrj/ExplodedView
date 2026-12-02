@@ -2,6 +2,7 @@
 // [swatch  #RRGGBB  v]  ->  drop-down with Automatic, a standard palette, recent colors, a hex box, More colors.
 // Moving the pointer over a color shows it at once; a click keeps it; Esc or a click outside goes back.
 import { h } from './dom.js';
+import { DISTINCT } from '../colors.js';
 
 /** Normal form "#rrggbb" or null if the text is not a color. @param {string} t */
 export function parseHex(t) {
@@ -11,13 +12,13 @@ export function parseHex(t) {
 }
 
 // 10 x 6 standard colors: grays, strong colors, metals, light and dark tints.
-const PALETTE = [
-  '#000000', '#262626', '#404040', '#595959', '#7f7f7f', '#a5a5a5', '#bfbfbf', '#d9d9d9', '#f2f2f2', '#ffffff',
-  '#c00000', '#ff0000', '#ff8c00', '#ffd700', '#92d050', '#00b050', '#00b0f0', '#0070c0', '#002060', '#7030a0',
-  '#8a9097', '#b4b9be', '#d0d3d6', '#c9a64a', '#b87333', '#8c6a32', '#d4af37', '#5f6b73', '#3b444b', '#9fb4c7',
-  '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#cfe2f3', '#d9d2e9', '#ead1dc', '#e6e6e6', '#fafafa',
-  '#e06666', '#f6b26b', '#ffd966', '#93c47d', '#76a5af', '#6fa8dc', '#8e7cc3', '#c27ba0', '#999999', '#cccccc',
-  '#990000', '#b45f06', '#bf9000', '#38761d', '#134f5c', '#0b5394', '#351c75', '#741b47', '#1a1a1a', '#333333',
+// Sections of the palette. Distinct colors first: they are easy to tell apart on parts.
+const SECTIONS = [
+  ['Distinct colors', DISTINCT],
+  ['Metals', ['#8a9097', '#b4b9be', '#d0d3d6', '#c9a64a', '#b87333', '#8c6a32', '#d4af37', '#5f6b73', '#3b444b', '#9fb4c7']],
+  ['Grays', ['#000000', '#262626', '#404040', '#595959', '#7f7f7f', '#a5a5a5', '#bfbfbf', '#d9d9d9', '#f2f2f2', '#ffffff']],
+  ['Light and dark', ['#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3', '#cfe2f3', '#d9d2e9', '#ead1dc', '#e6e6e6', '#fafafa',
+    '#990000', '#b45f06', '#bf9000', '#38761d', '#134f5c', '#0b5394', '#351c75', '#741b47', '#1a1a1a', '#333333']],
 ];
 const METALS = { '#8a9097': 'Steel', '#b4b9be': 'Aluminum', '#d0d3d6': 'Chrome', '#c9a64a': 'Brass', '#b87333': 'Copper',
   '#8c6a32': 'Bronze', '#d4af37': 'Gold', '#5f6b73': 'Cast iron', '#3b444b': 'Black oxide', '#9fb4c7': 'Anodized blue' };
@@ -32,7 +33,9 @@ function addRecent(c) {
 /**
  * @param {string} value start color
  * @param {{preview?: (hex: string) => void, commit: (hex: string) => void, cancel?: () => void, title?: string,
- *   auto?: {label?: string, color: string, active: boolean, pick: () => void}}} cb
+ *   auto?: {label?: string, color: string, active: boolean, pick: () => void},
+ *   distinct?: () => string, distinctPick?: () => void}} cb
+ *   distinct: gives a color unlike the nearby parts (the "Auto distinct" choice).
  *   preview: shows a color for a moment. commit: final value. cancel: undo the preview.
  *   auto: an "Automatic" choice (for example: no part color, use the group or color mode).
  * @returns {HTMLElement & {setValue(v: string): void}}
@@ -101,10 +104,22 @@ export function colorField(value, cb) {
       });
       pop.append(a);
     }
-    pop.append(h('div', { class: 'cf-head' }, 'Standard colors'));
-    const grid = h('div', { class: 'cf-grid' }, ...PALETTE.map(cell));
-    grid.addEventListener('mouseleave', revert);
-    pop.append(grid);
+    if (cb.distinct) {
+      const dc = cb.distinct();
+      const a = h('div', { class: 'cf-auto cf-distinct', title: 'A color that is different from the parts near this one' },
+        h('span', { class: 'cf-swatch', style: { background: dc } }), 'Auto: distinct from nearby parts');
+      a.addEventListener('mouseenter', () => preview(dc));
+      a.addEventListener('click', () => {
+        if (cb.distinctPick) { revert(); close(); cb.distinctPick(); } else commit(dc);
+      });
+      pop.prepend(a);
+    }
+    for (const [title, colors] of SECTIONS) {
+      pop.append(h('div', { class: 'cf-head' }, title));
+      const grid = h('div', { class: 'cf-grid' }, ...colors.map(cell));
+      grid.addEventListener('mouseleave', revert);
+      pop.append(grid);
+    }
     const rc = recent();
     if (rc.length) {
       pop.append(h('div', { class: 'cf-head' }, 'Recent colors'));
