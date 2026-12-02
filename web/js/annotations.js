@@ -2,6 +2,8 @@
 // Drawn on a 2D canvas over the 3D view, and into screenshots.
 // Drag a label to move it. Drag its anchor dot to put the anchor on another point of the part.
 
+import { fontStack } from './fonts.js';
+
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 /** @typedef {import('./partModel.js').Part} Part */
 
@@ -226,7 +228,7 @@ function isClippedVec(v, w, p) {
 
 /** @param {string} f */
 function quoteFont(f) {
-  return /^[\w-]+$/.test(f) ? f + ', sans-serif' : `"${f}", sans-serif`;
+  return fontStack(f);
 }
 
 /** Leader end at the anchor. */

@@ -1,10 +1,11 @@
 // Labels tab: which labels show, text style, box and leader style.
 import { h, field } from './dom.js';
 import { colorField } from './colorField.js';
+import { FONT_NAMES, fontStack } from '../fonts.js';
 
 /** @typedef {import('../main.js').App} App */
 
-const FONTS = ['Tahoma', 'Verdana', 'Arial', 'Segoe UI', 'Helvetica', 'Times New Roman', 'Georgia', 'Courier New', 'Consolas', 'Lucida Console'];
+const FONTS = FONT_NAMES;
 
 export class LabelPanel {
   /** @param {HTMLElement} el @param {App} app */
@@ -45,7 +46,7 @@ export class LabelPanel {
     this.el.append(fsW);
 
     const fsT = h('fieldset', {}, h('legend', {}, 'Text'));
-    const font = /** @type {HTMLSelectElement} */ (h('select', {}, ...FONTS.map((f) => h('option', { value: f, selected: st.font === f, style: { fontFamily: f } }, f))));
+    const font = /** @type {HTMLSelectElement} */ (h('select', {}, ...FONTS.map((f) => h('option', { value: f, selected: st.font === f, style: { fontFamily: fontStack(f) } }, f))));
     if (!FONTS.includes(st.font)) font.append(h('option', { value: st.font, selected: true }, st.font));
     font.addEventListener('change', () => set('Label font', { font: font.value }));
     fsT.append(field('Font', font));
