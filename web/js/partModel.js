@@ -121,6 +121,8 @@ export const defaultGlobals = () => ({
   colorMode: 'step',
   // In "By part" mode: parts with the same name get the same color.
   colorSameName: false,
+  // Free notes: { id, text, parts: [part ids], pos: [x, y] (center, fraction of the view), show }.
+  notes: [],
   // Shuffle seed for the automatic colors (0 = the usual order). Changed by "Shuffle colors".
   colorSeed: 0,
   singleColor: '#8fa3bf',

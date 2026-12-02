@@ -8,8 +8,11 @@ import { fontStack } from './fonts.js';
 /** @typedef {import('./partModel.js').Part} Part */
 
 /**
- * One laid-out label (CSS pixels, relative to the canvas).
- * @typedef {{partId: string, ax: number, ay: number, x: number, y: number, w: number, h: number,
+ * One laid-out label box (CSS pixels, relative to the canvas).
+ * kind 'part': the label of one part (partId, ax/ay = its anchor, dx/dy = offset).
+ * kind 'note': a free note (noteId) with one leader per linked part (anchors).
+ * @typedef {{kind: 'part'|'note', partId: string, noteId: string, ax: number, ay: number,
+ *   anchors: {partId: string, ax: number, ay: number}[], x: number, y: number, w: number, h: number,
  *   dx: number, dy: number, lines: string[], font: string, size: number}} LabelItem
  */
 
@@ -30,6 +33,7 @@ export class Annotations {
     viewer.container.appendChild(this.canvas);
     this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
     /** @type {LabelItem[]} */ this.items = [];
+    /** Selected note (screen only). @type {string|null} */ this.noteSel = null;
     this.showTriad = true;
     this.measure = /** @type {CanvasRenderingContext2D} */ (document.createElement('canvas').getContext('2d'));
     viewer.addEventListener('render', () => this.draw());
@@ -43,6 +47,11 @@ export class Annotations {
     this.canvas.width = Math.max(1, Math.round(c.clientWidth * dpr));
     this.canvas.height = Math.max(1, Math.round(c.clientHeight * dpr));
     this.draw();
+  }
+
+  /** Size of the view in CSS pixels. @returns {{w: number, h: number}} */
+  size() {
+    return { w: this.canvas.clientWidth, h: this.canvas.clientHeight };
   }
 
   /** Compute label boxes. @returns {LabelItem[]} */
@@ -81,7 +90,29 @@ export class Annotations {
         dx = ux * 70 + (ux >= 0 ? w / 2 : -w / 2);
         dy = uy * 50;
       }
-      out.push({ partId: p.id, ax: a.x, ay: a.y, x: a.x + dx - w / 2, y: a.y + dy - h / 2, w, h, dx, dy, lines, font, size });
+      out.push({ kind: 'part', partId: p.id, noteId: '', ax: a.x, ay: a.y, anchors: [], x: a.x + dx - w / 2, y: a.y + dy - h / 2, w, h, dx, dy, lines, font, size });
+    }
+    // Free notes: one box at its position, one leader to each linked part.
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    for (const n of model.globals.notes || []) {
+      if (n.show === false) continue;
+      const size = st.size;
+      const font = `${st.bold ? 'bold ' : ''}${size}px ${quoteFont(st.font)}`;
+      this.measure.font = font;
+      const lines = String(n.text ?? '').split('\n');
+      const tw = Math.max(36, ...lines.map((l) => this.measure.measureText(l).width));
+      const w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(lines.length * size * 1.2) + 2 * PAD_Y;
+      const anchors = [];
+      for (const id of n.parts || []) {
+        const p = model.partById.get(id);
+        if (!p || !p.visible) continue;
+        const mesh = v.meshes.get(p.id);
+        if (!mesh || /** @type {any} */ (mesh.material).opacity < 0.05) continue;
+        const a = v.project(model.labelAnchor(p));
+        if (a.front) anchors.push({ partId: id, ax: a.x, ay: a.y });
+      }
+      const cx = n.pos[0] * W, cy = n.pos[1] * H;
+      out.push({ kind: 'note', partId: '', noteId: n.id, ax: 0, ay: 0, anchors, x: cx - w / 2, y: cy - h / 2, w, h, dx: 0, dy: 0, lines, font, size });
     }
     return out;
   }
@@ -109,26 +140,29 @@ export class Annotations {
     c.setTransform(/** @type {number} */ (scale), 0, 0, /** @type {number} */ (scale), 0, 0);
     for (const it of items) {
       const lw = Math.max(0.5, st.leaderWidth);
-      // Leader: from the anchor to the nearest point of the box (or the underline end).
-      let lx, ly;
-      if (st.box === 'underline') {
-        ly = it.y + it.h;
-        lx = it.ax < it.x + it.w / 2 ? it.x : it.x + it.w;
-      } else {
-        lx = Math.max(it.x, Math.min(it.ax, it.x + it.w));
-        ly = Math.max(it.y, Math.min(it.ay, it.y + it.h));
-      }
-      c.strokeStyle = st.leader;
-      c.fillStyle = st.leader;
-      c.lineWidth = lw;
-      c.lineCap = 'round';
-      const inside = it.ax >= it.x && it.ax <= it.x + it.w && it.ay >= it.y && it.ay <= it.y + it.h;
-      if (!inside) {
-        c.beginPath();
-        c.moveTo(lx, ly);
-        c.lineTo(it.ax, it.ay);
-        c.stroke();
-        drawEnd(c, st.end, it.ax, it.ay, lx, ly, lw);
+      // Leaders: from each anchor to the nearest point of the box (or the underline end).
+      const leaders = it.kind === 'part' ? [it] : it.anchors;
+      for (const L of leaders) {
+        let lx, ly;
+        if (st.box === 'underline') {
+          ly = it.y + it.h;
+          lx = L.ax < it.x + it.w / 2 ? it.x : it.x + it.w;
+        } else {
+          lx = Math.max(it.x, Math.min(L.ax, it.x + it.w));
+          ly = Math.max(it.y, Math.min(L.ay, it.y + it.h));
+        }
+        c.strokeStyle = st.leader;
+        c.fillStyle = st.leader;
+        c.lineWidth = lw;
+        c.lineCap = 'round';
+        const inside = L.ax >= it.x && L.ax <= it.x + it.w && L.ay >= it.y && L.ay <= it.y + it.h;
+        if (!inside) {
+          c.beginPath();
+          c.moveTo(lx, ly);
+          c.lineTo(L.ax, L.ay);
+          c.stroke();
+          drawEnd(c, st.end, L.ax, L.ay, lx, ly, lw);
+        }
       }
       // Box
       if (st.box === 'box') {
@@ -154,12 +188,15 @@ export class Annotations {
       c.textBaseline = 'top';
       it.lines.forEach((l, i) => c.fillText(l, it.x + PAD_X, it.y + PAD_Y + i * it.size * 1.2 + it.size * 0.05));
       // Selected: dotted focus rectangle (screen only).
-      if (sel.has(it.partId)) {
+      const selected = it.kind === 'part' ? sel.has(it.partId) : own && this.noteSel === it.noteId;
+      if (selected) {
         c.setLineDash([2, 2]);
         c.strokeStyle = '#000';
         c.lineWidth = 1;
         c.strokeRect(Math.round(it.x) - 1.5, Math.round(it.y) - 1.5, Math.round(it.w) + 4, Math.round(it.h) + 4);
         c.setLineDash([]);
+      }
+      if (selected && it.kind === 'part') {
         c.fillStyle = '#ffffff';
         c.strokeStyle = '#000';
         c.fillRect(it.ax - 3, it.ay - 3, 6, 6);
@@ -210,7 +247,7 @@ export class Annotations {
     const sel = this.getSelection();
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
-      if (sel.has(it.partId) && Math.abs(x - it.ax) <= 6 && Math.abs(y - it.ay) <= 6) return { kind: 'anchor', item: it };
+      if (it.kind === 'part' && sel.has(it.partId) && Math.abs(x - it.ax) <= 6 && Math.abs(y - it.ay) <= 6) return { kind: 'anchor', item: it };
     }
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];

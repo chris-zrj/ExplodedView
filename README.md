@@ -147,6 +147,12 @@ another point of the part. The Labels tab sets the font, size, colors, box style
 (box, underline, text only), box line weight and the leader (color, width, end:
 dot, arrow, none).
 
+Notes: a note is your own text. In the Labels tab, press **New note**, type the
+text, then select parts in the Parts list and press **Link selected**. A note
+linked to several parts has one leader line to each part, so one label can
+cover the same part used several times. A note can also stand alone as a
+text box on the view. Drag a note to move it. Notes show when Labels is not off.
+
 Trace lines (View tab): ASME Y14.2 line types (phantom, center, hidden,
 continuous), weight thin 0.35 mm or thick 0.7 mm, dash size. Parts of a line
 behind a solid part are hidden, or drawn as a hidden line. Each part can show or

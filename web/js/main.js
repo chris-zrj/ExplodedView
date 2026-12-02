@@ -673,7 +673,12 @@ export class App {
     const m = this.model;
     if (!m) return false;
     const hit = this.annotations.hit(e.clientX, e.clientY);
-    if (!hit) return false;
+    if (!hit) {
+      if (this.annotations.noteSel) { this.annotations.noteSel = null; this.viewer.requestRender(); }
+      return false;
+    }
+    if (hit.item.kind === 'note') return this._noteDown(e, hit.item);
+    this.annotations.noteSel = null;
     const id = hit.item.partId;
     const p = m.partById.get(id);
     if (!p) return false;
@@ -723,6 +728,84 @@ export class App {
     return true;
   }
 
+  /** Pointer down on a free note: drag it, or click to open it in the Labels tab. */
+  _noteDown(e, it) {
+    const m = this.model;
+    const el = this.viewer.renderer.domElement;
+    const id = it.noteId;
+    const start = clone(m.globals.notes);
+    const { w: W, h: H } = this.annotations.size();
+    const cx0 = it.x + it.w / 2, cy0 = it.y + it.h / 2;
+    const withPos = (x, y) => start.map((n) => (n.id === id ? { ...n, pos: [x / W, y / H] } : n));
+    let moved = false;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      moved = true;
+      m.apply([{ kind: 'global', id: '', key: 'notes', value: withPos(cx0 + dx, cy0 + dy) }]);
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      if (!moved) { this.openNote(id); return; }
+      if (ev.type === 'pointercancel') { m.apply([{ kind: 'global', id: '', key: 'notes', value: start }]); return; }
+      this.stack.push(new SetPropsCommand(m, 'Move note',
+        [{ kind: 'global', id: '', key: 'notes', value: clone(m.globals.notes) }],
+        [{ kind: 'global', id: '', key: 'notes', value: start }]));
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return true;
+  }
+
+  // ------------------------------------------------------------ notes
+
+  /** Open a note in the Labels tab, with its text selected. @param {string} id */
+  openNote(id) {
+    this.annotations.noteSel = id;
+    this._focusNote = id;
+    this.showTab('labels', false);
+    this._schedulePanels();
+    this.viewer.requestRender();
+  }
+
+  /** New note with the selected parts linked. */
+  addNote() {
+    const m = this.model;
+    if (!m) return;
+    const notes = m.globals.notes || [];
+    const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const note = { id, text: '', parts: [...this.selection.ids], pos: [0.5, 0.12 + 0.08 * (notes.length % 8)], show: true };
+    this.change('New note', [{ kind: 'global', id: '', key: 'notes', value: [...notes, note] }]);
+    this.openNote(id);
+  }
+
+  /** @param {string} id @param {object} patch @param {string} label */
+  updateNote(id, patch, label) {
+    const notes = this.model?.globals.notes || [];
+    this.change(label, [{ kind: 'global', id: '', key: 'notes', value: notes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }]);
+  }
+
+  /** @param {string} id @param {string[]} ids @param {boolean} on */
+  linkNote(id, ids, on) {
+    const n = (this.model?.globals.notes || []).find((x) => x.id === id);
+    if (!n) return;
+    const parts = on ? [...new Set([...n.parts, ...ids])] : n.parts.filter((x) => !ids.includes(x));
+    this.updateNote(id, { parts }, on ? 'Link note' : 'Unlink note');
+  }
+
+  /** @param {string} id */
+  removeNote(id) {
+    const notes = this.model?.globals.notes || [];
+    if (this.annotations.noteSel === id) this.annotations.noteSel = null;
+    this.change('Delete note', [{ kind: 'global', id: '', key: 'notes', value: notes.filter((n) => n.id !== id) }]);
+  }
+
   _wireLabelEditing() {
     const el = this.viewer.renderer.domElement;
     // Cursor: move over labels, crosshair over anchor handles.
@@ -734,7 +817,8 @@ export class App {
     // Double-click a label: edit its text in the Part tab.
     el.addEventListener('dblclick', (e) => {
       const hit = this.annotations.hit(e.clientX, e.clientY);
-      if (hit && hit.kind === 'label') this.editLabel(hit.item.partId, true);
+      if (hit && hit.kind === 'label' && hit.item.kind === 'note') this.openNote(hit.item.noteId);
+      else if (hit && hit.kind === 'label') this.editLabel(hit.item.partId, true);
     });
   }
 

@@ -77,6 +77,41 @@ export class LabelPanel {
     fsL.append(field('Width', lw, h('span', {}, 'px')));
     fsL.append(field('End', select('end', [['dot', 'Dot'], ['arrow', 'Arrow'], ['none', 'None']], 'Leader end')));
     this.el.append(fsL);
+    this.renderNotes(m);
     this.el.append(h('div', { class: 'note' }, 'Click a label to edit its text in the Part tab. Drag a label to move it. Select its part and drag the small square to move the anchor.'));
+    if (app._focusNote) {
+      const t = this.el.querySelector(`textarea[data-note="${app._focusNote}"]`);
+      app._focusNote = null;
+      if (t) { t.focus(); t.select(); }
+    }
+  }
+
+  /** Free notes: your own text, linked to any number of parts. @param {any} m */
+  renderNotes(m) {
+    const app = this.app;
+    const notes = m.globals.notes || [];
+    const fs = h('fieldset', {}, h('legend', {}, 'Notes'));
+    fs.append(h('div', { class: 'btn-row' }, h('button', { onclick: () => app.addNote() }, 'New note')));
+    if (!notes.length) fs.append(h('div', { class: 'note' }, 'A note is your own text. Select parts in the Parts list, then press New note or Link selected.'));
+    const sel = [...app.selection.ids];
+    for (const n of notes) {
+      const ta = /** @type {HTMLTextAreaElement} */ (h('textarea', { rows: 2 }, n.text || ''));
+      ta.dataset.note = n.id;
+      ta.addEventListener('change', () => app.updateNote(n.id, { text: ta.value }, 'Note text'));
+      ta.addEventListener('keydown', (e) => e.stopPropagation());
+      const names = n.parts.map((id) => m.partById.get(id)?.name).filter(Boolean);
+      const show = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: n.show !== false }));
+      show.addEventListener('change', () => app.updateNote(n.id, { show: show.checked }, 'Show note'));
+      const linkedSel = n.parts.some((id) => app.selection.has(id));
+      fs.append(h('div', { class: 'note-item' },
+        ta,
+        h('div', { class: 'note' }, names.length ? 'Parts: ' + names.join(', ') : 'No parts linked.'),
+        h('div', { class: 'btn-row' },
+          h('button', { class: 'small', disabled: !sel.length, onclick: () => app.linkNote(n.id, sel, true) }, 'Link selected'),
+          h('button', { class: 'small', disabled: !linkedSel, onclick: () => app.linkNote(n.id, sel, false) }, 'Unlink selected'),
+          h('label', { class: 'inline' }, show, 'Show'),
+          h('button', { class: 'small', onclick: () => app.removeNote(n.id) }, 'Delete'))));
+    }
+    this.el.append(fs);
   }
 }
