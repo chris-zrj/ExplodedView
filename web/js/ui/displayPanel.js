@@ -126,7 +126,10 @@ export class DisplayPanel {
     fsCol.append(field('Single', app.colorEdit('Single color', m ? m.globals.singleColor : '#8fa3bf',
       (x) => [{ kind: 'global', id: '', key: 'singleColor', value: x }, { kind: 'global', id: '', key: 'colorMode', value: 'single' }])));
     fsCol.append(h('div', { class: 'note' }, 'Order: part color, then painted group color, then the mode.'));
-    fsCol.append(h('div', { class: 'btn-row' }, h('button', { onclick: () => app.resetColors(), disabled: !m }, 'Reset all colors')));
+    fsCol.append(h('div', { class: 'btn-row' },
+      h('button', { title: 'Another arrangement of the automatic colors (By part, Auto distinct)',
+        onclick: () => app.change('Shuffle colors', [{ kind: 'global', id: '', key: 'colorSeed', value: 1 + Math.floor(Math.random() * 1e9) }]), disabled: !m }, 'Shuffle colors'),
+      h('button', { onclick: () => app.resetColors(), disabled: !m }, 'Reset all colors')));
     const gopv = h('span', { class: 'val' }, Math.round((m ? m.globals.globalOpacity : 1) * 100) + '%');
     const gop = /** @type {HTMLInputElement} */ (h('input', { type: 'range', min: 0, max: 100, value: Math.round((m ? m.globals.globalOpacity : 1) * 100) }));
     app.live(gop, 'Global opacity', () => {

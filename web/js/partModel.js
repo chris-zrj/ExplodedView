@@ -121,6 +121,8 @@ export const defaultGlobals = () => ({
   colorMode: 'step',
   // In "By part" mode: parts with the same name get the same color.
   colorSameName: false,
+  // Shuffle seed for the automatic colors (0 = the usual order). Changed by "Shuffle colors".
+  colorSeed: 0,
   singleColor: '#8fa3bf',
   // Callout labels: mode 'off' | 'all' | 'marked' (only parts with show = true).
   labels: {
@@ -418,10 +420,11 @@ export class AssemblyModel extends EventTarget {
     if (g && (g.paint || mode === 'group')) return g.color; // a painted group colors only its members
     if (mode === 'part') {
       // Distinct colors; parts that touch get different ones. Made once (stable while you move parts).
-      const same = !!this.globals.colorSameName;
-      if (!this._partColors || this._partColorsSame !== same) {
-        this._partColors = partModeColors(this, same);
-        this._partColorsSame = same;
+      const same = !!this.globals.colorSameName, seed = this.globals.colorSeed || 0;
+      const key = `${same}:${seed}`;
+      if (!this._partColors || this._partColorsKey !== key) {
+        this._partColors = partModeColors(this, same, seed);
+        this._partColorsKey = key;
       }
       return this._partColors.get(p.id) || paletteColor(p.index);
     }

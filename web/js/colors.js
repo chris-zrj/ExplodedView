@@ -12,6 +12,28 @@ export const DISTINCT = [
   '#f99379', '#882d17', '#dcd300', '#b3446c', '#c2b280', '#e25822', '#00a0a0', '#f6a600', '#2b3d26', '#654522',
 ];
 
+/**
+ * The palette in a fixed order for a shuffle seed. Seed 0 (or none) keeps the DISTINCT order.
+ * @param {number} [seed] @returns {string[]}
+ */
+export function paletteFor(seed = 0) {
+  if (!seed) return DISTINCT;
+  let s = seed >>> 0;
+  const rnd = () => { // mulberry32
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const a = [...DISTINCT];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 /** sRGB hex to CIE Lab (D65). @param {string} hex @returns {number[]} */
 export function hexToLab(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -108,7 +130,7 @@ export function distinctColors(model, ids, asOne = false) {
   for (const set of sets) {
     const idx = new Set(set.map((id) => /** @type {number} */ (index.get(id))));
     const near = neighbors(model, boxes, idx).map((n) => ({ color: /** @type {string} */ (shown.get(model.parts[n.i].id)), w: n.w }));
-    const c = bestColor(near, shown.get(set[0]) || null);
+    const c = bestColor(near, shown.get(set[0]) || null, paletteFor(model.globals.colorSeed));
     out.push(c);
     for (const id of set) shown.set(id, c); // the next part sees this color
   }
@@ -118,9 +140,10 @@ export function distinctColors(model, ids, asOne = false) {
 /**
  * Colors for "By part" mode: neighbors differ. Greedy, most-connected first.
  * With sameName, all parts that have the same name (source name, "(2)" ignored) are one node: one color.
- * @param {AssemblyModel} model @param {boolean} [sameName] @returns {Map<string, string>}
+ * @param {AssemblyModel} model @param {boolean} [sameName] @param {number} [seed] shuffle seed (0 = the usual order)
+ * @returns {Map<string, string>}
  */
-export function partModeColors(model, sameName = false) {
+export function partModeColors(model, sameName = false, seed = 0) {
   const boxes = partBoxes(model);
   const keyOf = (/** @type {any} */ p) => (sameName ? p.srcName : p.id);
   const keys = [...new Set(model.parts.map(keyOf))];
@@ -134,12 +157,13 @@ export function partModeColors(model, sameName = false) {
       if (b !== a) adj[a].set(b, Math.max(adj[a].get(b) || 0, n.w));
     }
   });
+  const palette = paletteFor(seed);
   const order = keys.map((_, i) => i).sort((a, b) => adj[b].size - adj[a].size || a - b);
   /** @type {(string|undefined)[]} */
   const col = keys.map(() => undefined);
   for (const a of order) {
     const near = [...adj[a]].filter(([b]) => col[b]).map(([b, w]) => ({ color: /** @type {string} */ (col[b]), w }));
-    col[a] = bestColor(near);
+    col[a] = bestColor(near, null, palette);
   }
   return new Map(model.parts.map((p) => [p.id, /** @type {string} */ (col[/** @type {number} */ (kIdx.get(keyOf(p)))])]));
 }
