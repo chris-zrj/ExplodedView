@@ -57,7 +57,7 @@ It makes a desktop shortcut:
 | System | Shortcut | Notes |
 |---|---|---|
 | Windows | `STEP Explode Viewer.lnk` on the desktop | Runs `pythonw.exe run.py`. No console. |
-| macOS | `STEP Explode Viewer.app` in ~/Applications and on the desktop | The first time, right-click > Open (the app is not signed). |
+| macOS | `STEP Explode Viewer.app` in ~/Applications and on the desktop | The first time, right-click > Open (the app is not signed). It starts the viewer and ends at once (no Dock icon); the viewer opens in Chrome/Edge. |
 | Linux | `step-explode-viewer.desktop` in the app menu and on the desktop | Some desktops ask you to "Allow launching" one time. |
 
 On Windows you can also double-click `run.pyw`. If you move the folder, run
