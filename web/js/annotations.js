@@ -22,6 +22,9 @@ import { BOM_COLS, cellText } from './bom.js';
 
 const PAD_X = 5, PAD_Y = 3;
 
+/** Junction of a branch leader: the anchor centroid (gx, gy) moved 40 % toward the box center (cx, cy). */
+export const branchJunction = (gx, gy, cx, cy) => [gx + 0.4 * (cx - gx), gy + 0.4 * (cy - gy)];
+
 export class Annotations {
   /**
    * @param {import('./scene.js').Viewer} viewer
@@ -342,7 +345,7 @@ function drawCallout(c, it) {
   c.lineCap = 'round';
   if (it.leader === 'branch' && it.anchors.length >= 2) {
     // One trunk from the box to a junction (anchor centroid moved 40 % toward the box), then a branch to each anchor.
-    const jx = it.gx + 0.4 * (it.cx - it.gx), jy = it.gy + 0.4 * (it.cy - it.gy);
+    const [jx, jy] = branchJunction(it.gx, it.gy, it.cx, it.cy);
     if (!inside(jx, jy)) { const [lx, ly] = attach(jx, jy); line(lx, ly, jx, jy); }
     for (const L of it.anchors) {
       line(jx, jy, L.ax, L.ay);

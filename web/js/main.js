@@ -13,6 +13,7 @@ import { Selection } from './selection.js';
 import { PartTree } from './ui/partTree.js';
 import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
+import { PlayRun } from './play.js';
 import { SectionPanel } from './ui/sectionPanel.js';
 import { CalloutPanel } from './ui/calloutPanel.js';
 import { ExplodePanel } from './ui/explodePanel.js';
@@ -50,7 +51,7 @@ export class App {
     /** Explode Play: seconds for one sweep 0 -> 100 -> 0 %. */
     const ps = Number(readPref('playSeconds'));
     this.playSeconds = ps > 0 ? ps : 3;
-    /** @type {{le: any, phase0: number, t0: number, v: number, raf: number}|null} */ this._play = null;
+    /** @type {{run: PlayRun, raf: number}|null} */ this._play = null;
     /** @type {{file?: File, url?: string, name: string}|null} */ this.lastSource = null;
     /** @type {'draft'|'normal'|'fine'} */ this.meshQuality = /** @type {any} */ (readPref('meshQuality')) || 'normal';
     this.viewBg = readPref('viewBg') || '';
@@ -1253,16 +1254,13 @@ export class App {
     if (!this.model) return;
     const v0 = Math.min(1, Math.max(0, this.model.globals.explode || 0));
     // Start the sweep at the current value (on its rising side).
-    const phase0 = Math.acos(1 - 2 * v0) / (2 * Math.PI);
-    const st = { le: this.liveEdit('Play explode'), phase0, t0: performance.now(), v: v0, raf: 0 };
+    const st = { run: new PlayRun(this.liveEdit('Play explode'), v0, this.playSeconds, performance.now()), raf: 0 };
     this._play = st;
     this._setPlayUi(true);
     const tick = (/** @type {number} */ now) => {
       if (this._play !== st) return;
       if (!this.model) { this._stopPlay('drop'); return; }
-      const p = phase0 + (now - st.t0) / (this.playSeconds * 1000);
-      st.v = (1 - Math.cos(2 * Math.PI * p)) / 2;
-      st.le.preview([{ kind: 'global', id: '', key: 'explode', value: st.v }]);
+      st.run.tick(now);
       st.raf = requestAnimationFrame(tick);
     };
     st.raf = requestAnimationFrame(tick);
@@ -1274,8 +1272,7 @@ export class App {
     if (!st) return;
     this._play = null;
     cancelAnimationFrame(st.raf);
-    if (how === 'commit') st.le.commit([{ kind: 'global', id: '', key: 'explode', value: st.v }]);
-    else if (how === 'cancel') st.le.cancel();
+    st.run.stop(how);
     this._setPlayUi(false);
   }
 

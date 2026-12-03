@@ -17,7 +17,8 @@ import { weldedNormals } from './edges.js';
 import { parseExpr, mmPerUnit } from './expr.js';
 import { numField, setLengthUnit, setNudgeMm, getNudgeMm } from './ui/numField.js';
 import { bomItems, setOverride, renumber, defaultBom, normalizeBom } from './bom.js';
-import { autoPlace, placeAuto } from './annotations.js';
+import { autoPlace, placeAuto, branchJunction } from './annotations.js';
+import { PlayRun, playPhase0, playValue } from './play.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -761,6 +762,83 @@ test('callout Arrange: deterministic, removes overlap, fixed boxes stay', () => 
   const placed = boxes.map((b, i) => ({ ...b, ...r1[i] }));
   for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) assert(!boxesOverlap(placed[i], placed[j]), `overlap ${i} ${j}`);
   assert(r1[4].x === boxes[4].x && r1[4].y === boxes[4].y, 'fixed box moved');
+});
+
+test('callout distribute: vertical, unsorted input, fewer than 3 boxes stay', () => {
+  const bx = [{ x: 0, y: 100, w: 10, h: 20 }, { x: 5, y: 0, w: 10, h: 10 }, { x: 9, y: 30, w: 10, h: 30 }];
+  const d = distributeBoxes(bx, 'v');
+  // span 0..120 = 120, heights 60: gap 30. Order by y: box1, box2, box0.
+  assert(deepEq(d.map((p) => p.y), [100, 0, 40]), JSON.stringify(d));
+  assert(deepEq(d.map((p) => p.x), [0, 5, 9]), 'x kept');
+  assert(deepEq(distributeBoxes(bx.slice(0, 2), 'v'), [{ x: 0, y: 100 }, { x: 5, y: 0 }]), 'two boxes stay');
+});
+test('callout branch leader: junction is 40 % from the anchor centroid toward the box', () => {
+  const [jx, jy] = branchJunction(100, 200, 200, 100);
+  near(jx, 140); near(jy, 160);
+  const [kx, ky] = branchJunction(10, 10, 10, 10);
+  assert(kx === 10 && ky === 10, 'box on the centroid');
+});
+
+// ---- Play (no DOM): value curve and undo rules ------------------------------------------------
+/** Same rules as App.liveEdit, on a bare model and stack. */
+function liveEditFor(m, st, label) {
+  let before = null;
+  return {
+    preview: (ch) => { if (!before) before = ch.map((c) => ({ ...c, value: m.read(c) })); m.apply(ch); },
+    commit: (ch) => { if (!before) before = ch.map((c) => ({ ...c, value: m.read(c) })); m.apply(ch); st.push(new SetPropsCommand(m, label, ch, before)); before = null; },
+    cancel: () => { if (before) m.apply(before); before = null; },
+  };
+}
+test('Play: sweep 0 -> 100 -> 0 %, starts at the current value on its rising side', () => {
+  assert(playValue(playPhase0(0), 0, 3) === 0 && Math.abs(playValue(0, 1500, 3) - 1) < 1e-12 && Math.abs(playValue(0, 3000, 3)) < 1e-12);
+  for (const v of [0, 0.25, 0.8, 1]) near(playValue(playPhase0(v), 0, 3), v, 1e-12, 'start ' + v);
+  assert(playValue(playPhase0(0.5), 100, 3) > 0.5, 'rises first');
+});
+test('Play: no undo step while playing; Pause makes one; undo returns to the value before Play', () => {
+  const m = makeModel(), st = new CommandStack();
+  m.apply([{ kind: 'global', id: '', key: 'explode', value: 0.2 }]);
+  const run = new PlayRun(liveEditFor(m, st, 'Play explode'), 0.2, 3, 1000);
+  for (const t of [1100, 1500, 2000]) run.tick(t);
+  assert(st.undoList.length === 0 && m.globals.explode !== 0.2, 'preview only');
+  run.stop('commit');
+  const v = m.globals.explode;
+  assert(st.undoList.length === 1 && st.undoList.at(-1).label === 'Play explode' && near(v, run.v, 1e-12) === undefined);
+  run.tick(5000); run.stop('commit');
+  assert(m.globals.explode === v && st.undoList.length === 1, 'a stopped run ignores ticks and a second stop');
+  st.undo();
+  near(m.globals.explode, 0.2, 1e-12, 'undo');
+});
+test('Play: cancel (undo while playing) goes back with no step; drop keeps the shown value with no step', () => {
+  const m = makeModel(), st = new CommandStack();
+  const a = new PlayRun(liveEditFor(m, st, 'Play explode'), 0, 3, 0);
+  a.tick(700); assert(m.globals.explode > 0);
+  a.stop('cancel');
+  assert(m.globals.explode === 0 && st.undoList.length === 0, 'cancel');
+  const b = new PlayRun(liveEditFor(m, st, 'Play explode'), 0, 3, 0);
+  b.tick(700); const v = m.globals.explode;
+  b.stop('drop');
+  assert(m.globals.explode === v && st.undoList.length === 0, 'drop');
+});
+
+// ---- Version 1 session: labels, notes and colors ----------------------------------------------
+test('migration v1: labels, notes and colors load as callouts and the same colors', () => {
+  const src = makeModel();
+  const json = v2Session(src, 'marked', { 0: { show: true, text: 'Base', dx: 10, dy: -20 }, 3: { show: true } },
+    [{ id: 'n1', text: 'Note', parts: [src.parts[1].id], pos: [0.4, 0.3], show: true }]);
+  json.version = 1;
+  delete json.globals.colorScheme; delete json.globals.colorSameName;
+  json.globals.colorMode = 'group';
+  json.groups = [{ ...GROUP('g1', '#ffcc00') }]; // version 1 groups have no paint flag
+  json.parts.forEach((p) => { p.group = p.name.startsWith('pin') ? 'g1' : null; });
+  json.parts[0].color = '#654321';
+  const m = loadSession(json);
+  const cs = m.globals.callouts;
+  assert(cs.length === 3 && cs[0].text === 'Base' && deepEq(cs[0].off, [10, -20]) && cs[1].show && cs[2].free, JSON.stringify(cs.map((c) => [c.text, c.free])));
+  assert(m.globals.colorScheme === 'step', 'By group becomes the STEP scheme');
+  assert(m.displayColor(m.parts[0]) === '#654321', 'part color wins');
+  assert(m.displayColor(byName(m, 'pin')) === '#ffcc00' && m.displayColor(byName(m, 'pin (2)')) === '#ffcc00', 'group color kept as override');
+  const blk = byName(m, 'block');
+  assert(m.displayColor(blk) === m.schemeColor(blk) && m.colorSource(blk).kind === 'scheme', 'ungrouped part keeps the scheme color');
 });
 
 // ---- section positions, hatch, traces, view cube ------------------------------------------------
