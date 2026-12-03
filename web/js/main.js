@@ -15,6 +15,8 @@ import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
 import { SectionPanel } from './ui/sectionPanel.js';
 import { CalloutPanel } from './ui/calloutPanel.js';
+import { ExplodePanel } from './ui/explodePanel.js';
+import { initFolds } from './ui/fold.js';
 import { BomPanel } from './ui/bomPanel.js';
 import { normalizeBom, renumber } from './bom.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, calloutNum } from './callouts.js';
@@ -67,6 +69,7 @@ export class App {
     });
     this.props = new PropsPanel($('props'), this);
     this.display = new DisplayPanel($('display'), $('camera'), this);
+    this.explodePanel = new ExplodePanel($('explodePanel'), this);
     this.sectionPanel = new SectionPanel($('sectionPanel'), this);
     this.calloutPanel = new CalloutPanel($('calloutPanel'), this);
     this.bomPanel = new BomPanel($('bomPanel'), this);
@@ -111,6 +114,7 @@ export class App {
     this._wireKeys();
     this._wireCalloutEditing();
     initSplitters();
+    initFolds($('left'), $('right'));
     this._startHeartbeat();
     this.applyTheme(readPref('theme') || 'classic');
     this._renderPanels();
@@ -318,18 +322,27 @@ export class App {
     });
   }
 
-  /** Rebuild the visible tab. Not while the user types in it. */
+  /** Rebuild the visible tab of each pane. Not while the user types in it. */
   _renderPanels() {
+    /** Is there typed text, not yet applied, in this tab? @param {string} tab */
+    const typing = (tab) => {
+      const el = $('tab-' + tab);
+      const a = /** @type {any} */ (document.activeElement);
+      return !!(a && el.contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|search/.test(a.type))) && a.value !== a.defaultValue);
+    };
     const tab = this.tab || 'part';
-    const el = $('tab-' + tab);
-    // Do not rebuild while the user has typed something not yet applied.
-    const a = /** @type {any} */ (document.activeElement);
-    if (a && el.contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|search/.test(a.type))) && a.value !== a.defaultValue) return;
-    if (tab === 'part') this.props.render();
-    else if (tab === 'view') this.display.render();
-    else if (tab === 'section') this.sectionPanel.render();
-    else if (tab === 'callouts') this.calloutPanel.render();
-    else if (tab === 'bom') this.bomPanel.render();
+    if (!typing(tab)) {
+      if (tab === 'part') this.props.render();
+      else if (tab === 'explode') this.explodePanel.render();
+      else if (tab === 'display') this.display.render();
+      else if (tab === 'camera') this.display.renderCamera();
+      else if (tab === 'section') this.sectionPanel.render();
+    }
+    const lt = this.leftTab || 'parts';
+    if (!typing(lt)) {
+      if (lt === 'callouts') this.calloutPanel.render();
+      else if (lt === 'bom') this.bomPanel.render();
+    }
     this.groupList.render();
   }
 
@@ -383,6 +396,20 @@ export class App {
   colorEdit(label, value, make, auto, distinct) {
     const le = this.liveEdit(label);
     return colorField(value, { preview: (x) => le.preview(make(x)), commit: (x) => le.commit(make(x)), cancel: le.cancel, auto, ...(distinct || {}) });
+  }
+
+  /**
+   * Set the explode mode of units. Distance mode starts from the automatic distance, so the part does not jump.
+   * @param {any[]} units @param {string} mode
+   */
+  setExplodeMode(units, mode) {
+    const m = this.model;
+    if (!m) return;
+    this.change('Explode mode', units.flatMap((x) => {
+      const ref = { kind: /** @type {any} */ ('center' in x ? 'part' : 'group'), id: x.id };
+      return [{ ...ref, key: 'explodeDir', value: mode },
+        ...(mode === 'dist' && (x.explodeDist === null || x.explodeDist === undefined) ? [{ ...ref, key: 'explodeDist', value: m.explodeTarget(x) }] : [])];
+    }));
   }
 
   /**
@@ -709,7 +736,12 @@ export class App {
     }
     const ids = [...this.calloutSel].flatMap((x) => m.calloutById(x)?.targets.map((t) => t.part) || []);
     this.selection.set([...new Set(ids)]);
-    if (o.focus) { this._focusCallout = o.focus; this.showTab('part', false); }
+    if (o.focus) {
+      this._focusCallout = o.focus;
+      this._revealCallout = id; // the Callouts list scrolls to its row
+      this.showTab('part', false);
+      this.showTab('callouts', false);
+    }
     this._schedulePanels();
     this.viewer.requestRender();
   }
@@ -783,7 +815,7 @@ export class App {
     const list = groups.map((g, i) => newCallout(newIds[i], g, { style }));
     this.addCallouts(list.length > 1 ? `Label selected (${list.length} balloons)` : 'Label selected', list);
     this.selectCallouts(newIds);
-    if (o.focus) { this._focusCallout = 'select'; this.showTab('part', false); }
+    if (o.focus) { this._focusCallout = 'select'; this._revealCallout = this.callout; this.showTab('part', false); this.showTab('callouts', false); }
   }
 
   /** Callouts for all visible parts that have none. @param {'part'|'item'} per */
@@ -1115,16 +1147,26 @@ export class App {
 
   _wireTabs() {
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => this.showTab(/** @type {any} */ (t).dataset.tab)));
+    const lt = readPref('ltab');
+    this.showTab(LEFT_TABS.includes(/** @type {any} */ (lt)) ? /** @type {string} */ (lt) : 'parts', false);
     const t = readPref('tab');
-    this.showTab(t === 'labels' ? 'callouts' : t || 'part');
+    this.showTab(t === 'view' ? 'display' : RIGHT_TABS.includes(/** @type {any} */ (t)) ? /** @type {string} */ (t) : 'part', false);
   }
 
-  /** @param {string} tab @param {boolean} [render] */
+  /**
+   * Show a tab. The name says the pane: parts, groups, callouts, bom = left; the others = right.
+   * @param {string} tab @param {boolean} [render]
+   */
   showTab(tab, render = true) {
-    this.tab = tab;
-    writePref('tab', tab);
-    document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(/** @type {any} */ (t).dataset.tab === tab)));
-    document.querySelectorAll('.tab-page').forEach((p) => { /** @type {HTMLElement} */ (p).hidden = p.id !== 'tab-' + tab; });
+    if (tab === 'view') tab = 'display';
+    const left = LEFT_TABS.includes(tab);
+    if (left) { this.leftTab = tab; writePref('ltab', tab); } else { this.tab = tab; writePref('tab', tab); }
+    const names = left ? LEFT_TABS : RIGHT_TABS;
+    document.querySelectorAll('.tab').forEach((t) => {
+      const n = /** @type {any} */ (t).dataset.tab;
+      if (names.includes(n)) t.setAttribute('aria-selected', String(n === tab));
+    });
+    for (const n of names) { const p = $('tab-' + n); if (p) p.hidden = n !== tab; }
     if (render) this._renderPanels();
   }
 
@@ -1183,10 +1225,18 @@ export class App {
     $('explode').value = pct;
     $('explodeNum').value = pct;
     $('btnPlay').disabled = !m;
+    this.explodePanel.sync(Number(pct));
     $('tbEdges').setAttribute('aria-pressed', String(this.viewer.options.edges));
     $('tbLabels').setAttribute('aria-pressed', String(!!m && m.globals.labels.show !== false));
     $('tbSection').setAttribute('aria-pressed', String(!!m && m.globals.section.planes.some((p) => p.on)));
     $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
+  }
+
+  /** Seconds for one Play sweep (Explode tab). Kept per browser. @param {number} s */
+  setPlaySeconds(s) {
+    if (!(s > 0)) return;
+    this.playSeconds = s;
+    writePref('playSeconds', String(s));
   }
 
   /** Play / Pause (button or K). */
@@ -1231,9 +1281,10 @@ export class App {
 
   /** @param {boolean} on */
   _setPlayUi(on) {
-    const b = $('btnPlay');
-    b.textContent = on ? 'Pause' : 'Play';
-    b.setAttribute('aria-pressed', String(on));
+    document.querySelectorAll('#btnPlay, [data-role=play]').forEach((b) => {
+      b.textContent = on ? 'Pause' : 'Play';
+      b.setAttribute('aria-pressed', String(on));
+    });
   }
 
   /** @param {boolean} on */
@@ -1362,6 +1413,9 @@ export class App {
 }
 
 /** @param {string} k */
+const LEFT_TABS = ['parts', 'groups', 'callouts', 'bom'];
+const RIGHT_TABS = ['part', 'explode', 'display', 'camera', 'section', 'output'];
+
 function readPref(k) { try { return localStorage.getItem('sev.' + k); } catch { return null; } }
 /** @param {string} k @param {string} v */
 function writePref(k, v) { try { localStorage.setItem('sev.' + k, v); } catch { /* storage off */ } }

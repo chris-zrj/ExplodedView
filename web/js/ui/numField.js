@@ -6,6 +6,8 @@ import { parseExpr, mmPerUnit } from '../expr.js';
 /** Default step per kind. 'length' uses the global nudge step. */
 const KIND_STEP = { angle: 15, percent: 5, int: 1, px: 0.5, ratio: 0.1, dpi: 10 };
 const KIND_UNIT = { angle: '°', percent: '%', px: 'px' };
+/** Digits shown after the point (display only; the value keeps its full precision). Length: the 0.1 mm grid. */
+const KIND_DIGITS = { angle: 2, percent: 1, int: 0, px: 2, ratio: 3, dpi: 0 };
 export const NUDGE_CHOICES = [1, 5, 10, 25, 50, 100];
 
 let nudgeMm = 10;
@@ -37,6 +39,8 @@ export const nudgeInModelUnits = () => nudgeMm / mmPerUnit(modelUnit);
  * @property {number|(() => number)} [step] overrides the kind step
  * @property {string} [unit] overrides the unit text
  * @property {string} [placeholder] @property {string} [title]
+ * @property {number} [digits] digits after the point in the display (default: length 0.1 mm grid, others by kind)
+ * @property {boolean} [mixed] the selected items differ: empty field with the placeholder "—" (typing sets all)
  * @property {boolean} [allowEmpty] empty input commits null
  * @property {(v: number|null) => void} [onPreview] while the button repeats
  * @property {(v: number|null) => void} [onCommit]
@@ -55,9 +59,10 @@ export function numField(o) {
   const unitOpt = isLen ? { unit: modelUnit } : {};
   const baseTitle = o.title ?? (isLen ? 'Number or expression. Units: mm cm m in ft. Example: 25.4*2' : 'Number or expression. Example: 2*(3+4)');
   /** @type {number|null} */ let cur = o.value ?? null;
-  const show = (v) => (v === null || v === undefined ? '' : fmt(v, 4));
+  const digits = () => o.digits ?? (isLen ? Math.max(0, Math.ceil(-Math.log10(0.1 / mmPerUnit(modelUnit)) - 1e-9)) : KIND_DIGITS[kind] ?? 3);
+  const show = (v) => (v === null || v === undefined ? '' : fmt(v, digits()));
   const input = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputMode: 'decimal', spellcheck: false, autocomplete: 'off',
-    value: show(cur), placeholder: o.placeholder ?? '', title: baseTitle }));
+    value: show(cur), placeholder: o.mixed ? '—' : o.placeholder ?? '', title: baseTitle }));
   input.defaultValue = input.value;
   const clamp = (v) => Math.min(o.max ?? Infinity, Math.max(o.min ?? -Infinity, v));
   const round = (v) => Number(v.toPrecision(10));

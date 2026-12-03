@@ -216,6 +216,7 @@ async def main():
 
         # --- group color: only the members change color, in step mode
         await pg.evaluate("""() => { const ids = app.model.parts.filter(p => /bolt|washer/.test(p.name)).map(p=>p.id); app.selection.set(ids); app.createGroup(); }""")
+        await pg.evaluate("app.showTab('groups')")  # the group list is in the left Groups tab
         await pg.wait_for_timeout(100)
         await pg.locator("#groupList .cf-button").first.click()
         await pg.fill(".cf-pop .cf-hex input", "#00cc44")
@@ -223,6 +224,7 @@ async def main():
         cols = await pg.evaluate("""() => app.model.parts.map(p => [p.name, app.viewer.meshes.get(p.id).material.color.getHexString(), p.stepColor])""")
         members = [c for c in cols if re.match(r"(bolt|washer)", c[0])]
         others = [c for c in cols if not re.match(r"(bolt|washer)", c[0]) and c[0] != 'base_plate']
+        await pg.evaluate("app.showTab('parts')")
         check("group color (hex) colors only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
               and all(c[1] != "00cc44" for c in others))
 
@@ -277,6 +279,10 @@ async def main():
         foc = await pg.evaluate(f"""[app.tab, document.activeElement && document.activeElement.tagName, !!(document.activeElement && document.activeElement.closest('#calloutBox')),
             app.callout === '{cid}', [...app.selection.ids].join(',') === '{shaft}']""")
         check("click on a callout opens the Callout box with the text box focused (its part selected)", foc == ["part", "TEXTAREA", True, True, True], foc)
+        vis = await pg.evaluate(f"""(() => {{ const row = document.querySelector('#calloutPanel .grow-item.selected'), pg = document.getElementById('tab-callouts');
+            const r = row && row.getBoundingClientRect(), q = pg.getBoundingClientRect();
+            return [app.leftTab, row && row.dataset.callout === '{cid}', !pg.hidden, !!r && r.top >= q.top - 1 && r.bottom <= q.bottom + 1]; }})()""")
+        check("click on a callout in 3D: left pane shows the Callouts tab, the row is highlighted and in view", vis == ["callouts", True, True, True], vis)
         # anchor drag: the callout is selected now; drag its anchor square onto the top of the shaft
         await pg.evaluate("document.activeElement.blur()")
         anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.id === '{cid}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.anchors[0].ax, r.top + it.anchors[0].ay]; }})()")
@@ -382,15 +388,15 @@ async def main():
         u0 = await pg.evaluate("app.stack.undoList.length")
         await pg.evaluate("app.clearCallout(); app.selection.clear(); app.viewer.setView('iso'); app.showTab('bom')")
         await pg.wait_for_timeout(200)
-        rows = await pg.evaluate("[...document.querySelectorAll('#bomPanel tr[data-src]')].map(r => [r.dataset.src, r.querySelector('[data-key=qty]').value, r.querySelector('[data-key=no]').value].join(':'))")
+        rows = await pg.evaluate("[...document.querySelectorAll('#bomPanel .bom-item[data-src]')].map(r => [r.dataset.src, r.querySelector('[data-key=qty]').value, r.querySelector('[data-key=no]').value].join(':'))")
         check("BOM tab: 7 items (one per source name) with the real quantities of the sample",
               rows == ["base_plate:1:1", "top_plate:1:2", "spacer_tube:4:3", "bolt_M10x90:4:4", "washer_M10:4:5", "nut_M10:4:6", "shaft:1:7"], rows)
-        row = "#bomPanel tr[data-src='bolt_M10x90']"
+        row = "#bomPanel .bom-item[data-src='bolt_M10x90']"
         await pg.fill(row + " [data-key=no]", "12"); await pg.press(row + " [data-key=no]", "Enter")
         await pg.wait_for_timeout(200)
         await pg.fill(row + " [data-key=desc]", "Hex bolt"); await pg.press(row + " [data-key=desc]", "Enter")
         await pg.wait_for_timeout(100)
-        ov = await pg.evaluate("""() => { const i = app.model.bomItems().find(x => x.src === 'bolt_M10x90'); const r = document.querySelector("#bomPanel tr[data-src='bolt_M10x90']");
+        ov = await pg.evaluate("""() => { const i = app.model.bomItems().find(x => x.src === 'bolt_M10x90'); const r = document.querySelector("#bomPanel .bom-item[data-src='bolt_M10x90']");
             return [i.no, i.desc, i.qty, r.querySelector('[data-key=no]').classList.contains('auto'), r.querySelector('[data-key=qty]').classList.contains('auto'), app.stack.undoList.length - %d]; }""" % u0)
         check("BOM: typing sets an override (one undo step each); automatic values stay grey", ov == [12, "Hex bolt", 4, False, True, 2], ov)
         await pg.click("#bomPanel button:has-text('Balloon all items')")
@@ -639,6 +645,137 @@ async def main():
         vp = os.path.join(TMP, v.suggested_filename)
         await v.save_as(vp)
         check("WebM recording downloads", vp.endswith(".webm") and os.path.getsize(vp) > 1000)
+
+        # --- layout: tabs. Left: Parts | Groups | Callouts | BOM. Right: Part | Explode | Display | Camera | Section | Output.
+        left_tabs = await pg.evaluate("[...document.querySelectorAll('#left .tab')].map(t => t.textContent)")
+        right_tabs = await pg.evaluate("[...document.querySelectorAll('#right .tab')].map(t => t.textContent)")
+        check("left tabs are Parts | Groups | Callouts | BOM", left_tabs == ["Parts", "Groups", "Callouts", "BOM"], left_tabs)
+        check("right tabs are Part | Explode | Display | Camera | Section | Output", right_tabs == ["Part", "Explode", "Display", "Camera", "Section", "Output"], right_tabs)
+        await pg.evaluate("""() => { const m = app.model, ids = m.parts.map(p => p.id);
+            app.stack.clear();
+            app.change('setup', [{kind: 'part', id: ids[5], key: 'explodeStep', value: 2}, {kind: 'part', id: ids[6], key: 'explodeDir', value: 'dist'},
+              {kind: 'part', id: ids[6], key: 'explodeDist', value: -78.0037}, {kind: 'part', id: ids[7], key: 'explodeStep', value: 1}, {kind: 'part', id: ids[8], key: 'offset', value: 12.34}]);
+            app.setBom('show', {show: true}); }""")
+
+        # --- Explode tab: the explode value follows the toolbar, Speed sets app.playSeconds, the sequence table is in step order
+        await pg.evaluate("app.showTab('explode')")
+        await pg.wait_for_timeout(200)
+        await pg.fill("#explodePanel .numfield input >> nth=0", "40")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        xs = await pg.evaluate("[app.model.globals.explode, document.getElementById('explode').value, document.getElementById('explodeNum').value]")
+        check("Explode tab: % field sets the explode value and the toolbar follows", abs(xs[0] - 0.4) < 1e-9 and xs[1] == "40" and xs[2] == "40", xs)
+        await pg.evaluate("""() => { const e = document.getElementById('explode'); e.value = 70; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }""")
+        await pg.wait_for_timeout(100)
+        xs = await pg.evaluate("[document.querySelector('#explodePanel [data-role=explode-slider]').value, document.querySelector('#explodePanel .numfield input').value]")
+        check("Explode tab: slider and % field follow the toolbar slider", xs == ["70", "70"], xs)
+        await pg.fill("#explodePanel [data-role=speed] input", "5")
+        await pg.keyboard.press("Enter")
+        ps = await pg.evaluate("[app.playSeconds, localStorage.getItem('sev.playSeconds')]")
+        check("Explode tab: Speed field sets app.playSeconds (kept per browser)", ps == [5, "5"], ps)
+        await pg.fill("#explodePanel [data-role=speed] input", "3")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        await pg.evaluate("app.change('e0', [{kind: 'global', id: '', key: 'explode', value: 0}])")
+        await pg.wait_for_timeout(150)
+        seq = await pg.evaluate("""() => { const m = app.model;
+            const units = new Set(m.parts.map(p => m.unitOf(p)));
+            const want = [...units].filter(u => u.explodeDir !== 'auto' || u.explodeDist != null || (u.explodeStep || 0) > 0 || Math.abs(u.offset) > 1e-9)
+              .sort((a, b) => (a.explodeStep || 0) - (b.explodeStep || 0) || a.name.localeCompare(b.name)).map(u => u.id);
+            const rows = [...document.querySelectorAll('#explodePanel .seq-row')];
+            return {want, got: rows.map(r => r.dataset.unit), steps: rows.map(r => r.querySelector('.numfield input').value), n: want.length}; }""")
+        check("Explode tab: sequence table lists the moved units in step order (step shown from 1)",
+              seq["got"] == seq["want"] and seq["n"] >= 3 and seq["steps"] == sorted(seq["steps"]) and seq["steps"][0] == "1" and seq["steps"][-1] == "3", seq)
+        first_id = seq["got"][1]
+        await pg.locator("#explodePanel .seq-row .name").nth(1).click()
+        await pg.wait_for_timeout(150)
+        sel = await pg.evaluate("[...app.selection.ids]")
+        check("Explode tab: click a sequence row selects its unit (row highlighted)", sel == [first_id] and await pg.evaluate("document.querySelectorAll('#explodePanel .seq-row.selected').length") == 1, [sel, first_id, seq["got"]])
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#explodePanel .seq-row").nth(0).locator(".nf-btn").nth(1).click()
+        await pg.wait_for_timeout(150)
+        st2 = await pg.evaluate(f"[app.model.unitOf(app.model.partById.get('{seq['got'][0]}')).explodeStep, app.stack.undoList.length - {n0}]")
+        check("Explode tab: step [+] in a row sets the step (stored from 0) in one undo step", st2 == [1, 1], st2)
+        await pg.evaluate("app.stack.undo()")
+        check("Explode tab: Video box with the record button is here, not in the Output tab",
+              await pg.is_visible("#explodePanel button:has-text('Record explode')") and await pg.locator("#capture button:has-text('Record explode')").count() == 0)
+
+        # --- Part tab: Step shown from 1 (of N), numbers rounded for display, different values show the placeholder and typing sets all
+        ids9 = await pg.evaluate("app.model.parts.map(p => p.id)")
+        await pg.evaluate(f"app.showTab('part'); app.clearCallout(); app.selection.set(['{ids9[6]}'], '{ids9[6]}')")
+        await pg.wait_for_timeout(200)
+        pv = await pg.evaluate("""() => [...document.querySelectorAll('#props .field')].map(f => [f.querySelector('label').textContent, (f.querySelector('input[type=text]') || {}).value, f.textContent])
+            .filter(x => ['Distance', 'Step', 'Offset'].includes(x[0]))""")
+        check("Part tab: Distance -78.0037 shows rounded to the 0.1 mm grid (-78); the model keeps full precision",
+              any(x[0] == "Distance" and x[1] == "-78" for x in pv), pv)
+        check("Part tab: explode step is shown from 1 as 'Step 1 of 3'", any(x[0] == "Step" and x[1] == "1" and "of 3" in x[2] for x in pv), pv)
+        nu0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#props .field:has(label:text-is('Distance')) input[type=text]").focus()
+        await pg.evaluate("document.activeElement.blur()")
+        check("focus and leave a rounded field changes nothing (no undo step, full precision kept)",
+              await pg.evaluate(f"[app.model.partById.get('{ids9[6]}').explodeDist, app.stack.undoList.length]") == [-78.0037, nu0])
+        await pg.evaluate(f"app.selection.set(['{ids9[8]}', '{ids9[0]}'], '{ids9[0]}')")
+        await pg.wait_for_timeout(200)
+        mv = await pg.evaluate("[document.querySelector('#props [data-role=offset] input').value, document.querySelector('#props [data-role=offset] input').placeholder]")
+        check("multi-selection: different offsets show empty with the placeholder (em dash)", mv == ["", "—"], mv)
+        await pg.fill("#props [data-role=offset] input", "5")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        check("multi-selection: typing a value sets all selected parts",
+              await pg.evaluate(f"[app.model.partById.get('{ids9[8]}').offset, app.model.partById.get('{ids9[0]}').offset]") == [5, 5])
+        await pg.evaluate("app.stack.undo()")
+        await pg.evaluate("app.selection.clear()")
+
+        # --- every left and right tab at 1280x720 and 1366x768: no clipping, no horizontal overflow
+        await pg.evaluate("""() => { app.viewer.setView('iso'); const m = app.model; app.selection.set(m.parts.slice(2, 4).map(p => p.id));
+            if (!m.globals.callouts.length) app.addCalloutsForVisible('part'); app.selectCallout(m.globals.callouts[0].id); }""")
+        for (vw, vh) in [(1280, 720), (1366, 768)]:
+            await pg.set_viewport_size({"width": vw, "height": vh})
+            await pg.wait_for_timeout(250)
+            bad_all = {}
+            for tab in ["parts", "groups", "callouts", "bom", "part", "explode", "display", "camera", "section", "output"]:
+                await pg.evaluate("t => app.showTab(t)", tab)
+                await pg.wait_for_timeout(150)
+                r = await pg.evaluate("""(tab) => { const page = document.getElementById('tab-' + tab), q = page.getBoundingClientRect(), bad = [];
+                    const pane = page.parentElement.getBoundingClientRect();
+                    for (const e of page.querySelectorAll('*')) {
+                      if (e.closest('.tree') || e.tagName === 'OPTION') continue;
+                      const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
+                      if (r.right > q.right + 1.5 || r.left < q.left - 1.5) bad.push('out:' + e.tagName + '.' + e.className);
+                      if ((e.tagName === 'INPUT' && /text|search/.test(e.type) || e.tagName === 'SELECT') && e.scrollWidth > e.clientWidth + 1) bad.push('clip:' + e.tagName + '.' + (e.value || '').slice(0, 14));
+                      if (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1) bad.push('btn:' + e.textContent);
+                    }
+                    const tabs = [...page.parentElement.querySelectorAll('.tab')].map(t => t.getBoundingClientRect());
+                    if (tabs.some(t => t.right > pane.right + 1 || t.left < pane.left - 1)) bad.push('tabbar');
+                    return {sw: page.scrollWidth, cw: page.clientWidth, w: Math.round(q.width), bad: bad.slice(0, 4)}; }""", tab)
+                if r["sw"] > r["cw"] or r["bad"]:
+                    bad_all[tab] = r
+            check("no clipping or horizontal overflow in any left or right tab at %dx%d" % (vw, vh), not bad_all, bad_all)
+        await pg.set_viewport_size({"width": 1366, "height": 768})
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.showTab('parts'); app.showTab('part')")
+
+        # --- fieldset fold: click the legend; the state stays after a reload (per browser); default open
+        pg2 = await ctx.new_page()
+        await pg2.goto(BASE + "index.html")
+        await pg2.wait_for_function("window.app")
+        await pg2.evaluate("app.showTab('display')")
+        await pg2.wait_for_timeout(200)
+        open0 = await pg2.evaluate("document.querySelectorAll('#right fieldset.folded').length")
+        await pg2.locator("#tab-display legend:has-text('Edges')").click()
+        f1 = await pg2.evaluate("""() => { const fs = [...document.querySelectorAll('#tab-display fieldset')].find(f => f.querySelector('legend').textContent === 'Edges');
+            return [fs.classList.contains('folded'), getComputedStyle(fs.querySelector('.btn-row')).display]; }""")
+        check("fieldsets are open by default; a click on the legend folds the box", open0 == 0 and f1 == [True, "none"], [open0, f1])
+        await pg2.reload()
+        await pg2.wait_for_function("window.app")
+        await pg2.wait_for_timeout(300)
+        f2 = await pg2.evaluate("""() => { const fs = [...document.querySelectorAll('#tab-display fieldset')].find(f => f.querySelector('legend').textContent === 'Edges');
+            return [app.tab, fs.classList.contains('folded'), fs.querySelector('legend').getAttribute('aria-expanded')]; }""")
+        check("fieldset fold state persists after a reload", f2 == ["display", True, "false"], f2)
+        await pg2.locator("#tab-display legend:has-text('Edges')").click()
+        check("a second click opens the box again (state saved)", await pg2.evaluate("document.querySelectorAll('#right fieldset.folded').length") == 0
+              and "Edges" not in (await pg2.evaluate("localStorage.getItem('sev.fold')")))
+        await pg2.close()
+        await pg.bring_to_front()
 
         # --- cancel a load: the old model stays
         await pg.evaluate("""async () => { const buf = await (await fetch('samples/stress_201.step')).arrayBuffer(); app.stack.clear(); app._loadBuffer(buf, 'stress_201.step'); }""")

@@ -38,7 +38,7 @@ export class SectionPanel {
       const slider = /** @type {HTMLInputElement} */ (h('input', { type: 'range', min: lo, max: hi, step: grid, value: snap(at) }));
       const le = app.liveEdit('Move section');
       const mk = (v) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, planes: planes({ at: snap(v), on: true }) } }];
-      const num = liveNum(app, 'Move section', (v) => mk(/** @type {number} */ (v)), { kind: 'length', value: snap(at), title: 'Plane position', unit: '' });
+      const num = liveNum(app, 'Move section', (v) => mk(/** @type {number} */ (v)), { kind: 'length', value: snap(at), title: 'Plane position', unit: '', digits: dec });
       slider.addEventListener('input', () => { num.setValue(snap(Number(slider.value))); le.preview(mk(Number(slider.value))); });
       slider.addEventListener('change', () => le.commit(mk(Number(slider.value))));
       const flip = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: pl.flip }));
@@ -86,7 +86,7 @@ export class SectionPanel {
     fsH.append(field('Pattern', ht));
     const hnum = (label, key, o) => liveNum(app, label, (v) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, hatch: { ...m.globals.section.hatch, [key]: v } } }], o);
     fsH.append(field('Angle', hnum('Hatch angle', 'angle', { kind: 'angle', value: hd.angle })));
-    fsH.append(field('Spacing', hnum('Hatch spacing', 'spacing', { kind: 'length', value: hd.spacing ?? null, min: 1e-6, allowEmpty: true,
+    fsH.append(field('Spacing', hnum('Hatch spacing', 'spacing', { kind: 'length', value: hd.spacing ?? null, min: 1e-6, allowEmpty: true, digits: 2,
       placeholder: 'auto ' + (m.radius / 25).toFixed(1), step: () => nudgeInModelUnits() / 10 })));
     fsH.append(field('Line width', hnum('Hatch width', 'width', { kind: 'px', value: hd.width, min: 0.5, max: 6 })));
     fsH.append(field('Line color', app.colorEdit('Hatch color', hd.color, (x) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, hatch: { ...m.globals.section.hatch, color: x } } }])));

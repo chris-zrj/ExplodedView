@@ -28,15 +28,16 @@ export class BomPanel {
       h('button', { title: 'One balloon with the item number for each item', onclick: () => app.balloonAllItems() }, 'Balloon all items')));
     this.el.append(fs);
 
-    // ---- Table
+    // ---- Items. Each item has two lines: item no., part number, qty and "auto"; then the description (wide).
     const fsT = h('fieldset', {}, h('legend', {}, `Items (${items.length})`));
-    const table = h('table', { class: 'bom-table' });
-    table.append(h('tr', {}, ...BOM_COLS.map(([k, t]) => h('th', { class: 'c-' + k }, t)), h('th', { class: 'c-act' }, '')));
+    const list = h('div', { class: 'bom-list' });
+    list.append(h('div', { class: 'bom-head' }, h('span', {}, 'No.'), h('span', {}, 'Part number'), h('span', {}, 'Qty'), h('span', {})));
     for (const it of items) {
-      const tr = h('tr', { 'data-src': it.src });
-      for (const [k] of BOM_COLS) {
+      const row = h('div', { class: 'bom-item', 'data-src': it.src });
+      /** @param {string} k @returns {HTMLInputElement} */
+      const cell = (k) => {
         const own = it.over[k] !== undefined;
-        const inp = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: String(it[k]), class: own ? '' : 'auto', 'data-key': k,
+        const inp = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: String(it[k]), class: (own ? '' : 'auto ') + 'bom-' + k, 'data-key': k,
           title: own ? 'Your value. Automatic: ' + it.auto[k] : 'Automatic value' }));
         const done = () => {
           if (inp.value === String(it[k])) return;
@@ -44,22 +45,25 @@ export class BomPanel {
         };
         inp.addEventListener('change', done);
         inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
           if (e.key === 'Enter') inp.blur();
           else if (e.key === 'Escape') { inp.value = String(it[k]); inp.blur(); }
         });
-        tr.append(h('td', {}, inp));
-      }
+        return inp;
+      };
       const has = Object.keys(it.over).length > 0;
-      tr.append(h('td', {}, h('button', { class: 'small', disabled: !has, title: 'Use the automatic values',
+      const autoBtn = h('button', { class: 'small', disabled: !has, title: 'Use the automatic values',
         onclick: () => {
           let nb = m.globals.bom;
           for (const k of Object.keys(it.over)) nb = setOverride(nb, it.src, /** @type {any} */ (k), null);
           app.setBom('BOM auto', nb);
-        } }, 'auto')));
-      tr.addEventListener('click', () => app.selection.set(it.ids));
-      table.append(tr);
+        } }, 'auto');
+      row.append(cell('no'), cell('pn'), cell('qty'), autoBtn,
+        h('label', { class: 'bom-desc' }, h('span', { class: 'bom-cap' }, 'Description'), cell('desc')));
+      row.addEventListener('click', (e) => { if (!/** @type {HTMLElement} */ (e.target).closest('input, button')) app.selection.set(it.ids); });
+      list.append(row);
     }
-    fsT.append(table);
+    fsT.append(list);
     this.el.append(fsT);
 
     // ---- Options
@@ -67,17 +71,18 @@ export class BomPanel {
     const title = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: b.title, placeholder: 'No title' }));
     title.addEventListener('change', () => app.setBom('BOM title', { title: title.value }));
     fsO.append(field('Title', title));
-    const cols = h('div', { class: 'ctl', style: { flexWrap: 'wrap' } });
-    for (const [k, t] of BOM_COLS) {
+    const cols = h('div', { class: 'bom-cols' });
+    const SHORT = { no: 'No.', pn: 'Part no.', desc: 'Description', qty: 'Qty' };
+    for (const [k] of BOM_COLS) {
       const cb = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: b.cols.includes(k), 'data-col': k }));
       cb.addEventListener('change', () => {
         const next = BOM_COLS.map((c) => c[0]).filter((x) => (x === k ? cb.checked : b.cols.includes(x)));
         if (!next.length) { cb.checked = true; return; }
         app.setBom('BOM columns', { cols: next });
       });
-      cols.append(h('label', { class: 'inline' }, cb, t));
+      cols.append(h('label', { class: 'inline' }, cb, SHORT[k]));
     }
-    fsO.append(h('div', { class: 'field' }, h('label', {}, 'Columns'), cols));
+    fsO.append(h('div', { class: 'note bom-cols-cap' }, 'Columns in the view table:'), cols);
     const vis = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: b.visibleOnly }));
     vis.addEventListener('change', () => app.setBom('BOM quantity', { visibleOnly: vis.checked }));
     fsO.append(field('Quantity', h('label', { class: 'inline' }, vis, 'Count visible parts only')));
