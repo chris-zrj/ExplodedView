@@ -141,37 +141,76 @@ export async function zipShots(shots) {
 
 const nextTask = () => new Promise((r) => setTimeout(r, 0));
 
+/** The error that a canceled recording throws. */
+export class CanceledError extends Error {
+  constructor() { super('Recording canceled.'); this.name = 'CanceledError'; }
+}
+
+/**
+ * Memory limits for video. GIF: raw frames above gifKeepBytes are not kept; they are rendered twice (palette, then encode).
+ * WebM: pictures above webmKeepBytes are not kept as bitmaps; they are rendered live while recording.
+ */
+export const LIMITS = { gifKeepBytes: 256e6, webmKeepBytes: 500e6 };
+
 /**
  * Record a video frame by frame. Every frame is rendered like a screenshot (same size,
  * background and overlays), so the result does not depend on the speed of the computer
  * (GIF) or only in its timing (WebM).
+ * Frames that look the same as the one before (pauses) are rendered once and shown longer.
  * @param {import('./scene.js').Viewer} viewer
  * @param {CaptureOptions & {labels?: boolean, planes?: boolean, selection?: boolean}} opt
  * @param {import('./annotations.js').Annotations|null} annotations
- * @param {{format: 'webm'|'gif', fps: number, frames: number, setT: (t: number) => void, progress?: (msg: string) => void}} v
- *   setT is called with t from 0 to 1 before each frame.
+ * @param {{format: 'webm'|'gif', fps: number, frames: number, setT: (t: number) => void, progress?: (msg: string) => void,
+ *   frameKey?: (t: number) => number|string, signal?: AbortSignal}} v
+ *   setT is called with t from 0 to 1 before each frame. frameKey: same key = same picture. signal: abort = CanceledError.
  * @returns {Promise<{blob: Blob, width: number, height: number, frames: number}>}
  */
 export async function recordVideo(viewer, opt, annotations, v) {
   const n = Math.max(2, v.frames), frameMs = 1000 / v.fps;
   const label = v.format === 'gif' ? 'GIF' : 'WebM';
-  const frame = (i, reuse) => { v.setT(i / (n - 1)); return renderFrame(viewer, opt, annotations, reuse); };
+  const check = () => { if (v.signal?.aborted) throw new CanceledError(); };
+  const frame = (/** @type {number} */ i, /** @type {HTMLCanvasElement} */ reuse) => { v.setT(i / (n - 1)); return renderFrame(viewer, opt, annotations, reuse); };
+  // Unique pictures: {i: the first frame with it, count: how many frames show it}
+  /** @type {{i: number, count: number}[]} */ const uniq = [];
+  let prev = null;
+  for (let i = 0; i < n; i++) {
+    const key = v.frameKey ? v.frameKey(i / (n - 1)) : i;
+    if (i > 0 && key === prev) uniq[uniq.length - 1].count++; else uniq.push({ i, count: 1 });
+    prev = key;
+  }
+  const U = uniq.length;
   if (v.format === 'gif') {
     const { encodeGif } = await import('./gif.js');
-    /** @type {Uint8ClampedArray[]} */ const frames = [];
-    let width = 0, height = 0;
     const tmp = document.createElement('canvas');
-    for (let i = 0; i < n; i++) {
-      v.progress?.(`${label}: rendering frame ${i + 1} of ${n}`);
-      const f = frame(i, tmp);
+    /** @param {HTMLCanvasElement} c */
+    const pixels = (c) => c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
+    let width = 0, height = 0;
+    /** @type {Uint8ClampedArray[]} */ const frames = [];
+    /** @type {Uint8ClampedArray[]} */ const samples = [];
+    let keep = true;
+    for (let k = 0; k < U; k++) {
+      check();
+      v.progress?.(`${label}: rendering frame ${k + 1} of ${U}`);
+      const f = frame(uniq[k].i, tmp);
       width = f.width; height = f.height;
-      frames.push(tmp.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height).data);
+      const data = pixels(tmp);
+      if (k === 0) keep = width * height * 4 * U <= LIMITS.gifKeepBytes;
+      if (keep) frames.push(data);
+      else samples.push(sampleFrame(data, width, U));
       await nextTask();
     }
-    const bytes = await encodeGif({ width, height, frames, fps: v.fps, transparent: opt.transparent }, async (k, m) => {
+    const counts = uniq.map((u) => u.count);
+    const opts = keep
+      ? { width, height, frames, fps: v.fps, transparent: opt.transparent, counts }
+      // Big video: only a sample of every frame is kept for the palette. Each frame is rendered again and encoded at once.
+      : { width, height, count: U, samples, fps: v.fps, transparent: opt.transparent, counts,
+          getFrame: async (/** @type {number} */ k) => { check(); const f = frame(uniq[k].i, tmp); await nextTask(); return pixels(f.canvas); } };
+    const bytes = await encodeGif(opts, async (k, m) => {
+      check();
       v.progress?.(`${label}: encoding frame ${k} of ${m}`);
       await nextTask();
     });
+    check();
     return { blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames: n };
   }
   if (typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record video.');
@@ -179,49 +218,71 @@ export async function recordVideo(viewer, opt, annotations, v) {
   out.dataset.stream = '1';
   const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   const mimeType = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-  // Rendering can be slower than the frame time. So the frames are rendered first and kept
+  // Rendering can be slower than the frame time. So the pictures are rendered first and kept
   // as bitmaps, then played at the exact pace. Too many big frames use live rendering.
-  const first = frame(0, out);
-  const bytes = first.width * first.height * 4 * n;
   /** @type {ImageBitmap[]} */ const bitmaps = [];
-  if (bytes <= 500e6) {
-    for (let i = 0; i < n; i++) {
-      v.progress?.(`${label}: rendering frame ${i + 1} of ${n}`);
-      if (i > 0) frame(i, out);
-      bitmaps.push(await createImageBitmap(out));
-      if (i % 4 === 3) await nextTask();
-    }
-  }
-  const play = (i) => {
-    if (!bitmaps.length) { if (i > 0) frame(i, out); return; }
-    const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d'));
-    ctx.clearRect(0, 0, out.width, out.height);
-    ctx.drawImage(bitmaps[i], 0, 0);
-  };
-  const stream = out.captureStream(0);
-  const track = /** @type {any} */ (stream.getVideoTracks()[0]);
-  const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
-  /** @type {Blob[]} */ const chunks = [];
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const stopped = new Promise((resolve, reject) => {
-    rec.onstop = () => resolve(null);
-    rec.onerror = (e) => reject(/** @type {any} */ (e).error || new Error('Recording failed.'));
-  });
-  rec.start(250);
-  const wait = (until) => new Promise((r) => setTimeout(r, Math.max(0, until - performance.now())));
+  let first;
   try {
-    const t0 = performance.now();
-    for (let i = 0; i < n; i++) {
-      play(i);
-      v.progress?.(`${label}: frame ${i + 1} of ${n}`);
-      track.requestFrame();
-      await wait(t0 + (i + 1) * frameMs); // the last frame stays for one frame time
+    check();
+    first = frame(0, out);
+    const bytes = first.width * first.height * 4 * U;
+    if (bytes <= LIMITS.webmKeepBytes) {
+      for (let k = 0; k < U; k++) {
+        check();
+        v.progress?.(`${label}: rendering frame ${k + 1} of ${U}`);
+        if (k > 0) frame(uniq[k].i, out);
+        bitmaps.push(await createImageBitmap(out));
+        if (k % 4 === 3) await nextTask();
+      }
     }
+    check();
+    const idxOf = new Array(n); // frame -> unique picture
+    uniq.forEach((u, k) => { for (let j = 0; j < u.count; j++) idxOf[u.i + j] = k; });
+    const play = (/** @type {number} */ i) => {
+      const k = idxOf[i];
+      if (!bitmaps.length) { if (uniq[k].i === i && i > 0) frame(i, out); return; }
+      const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d'));
+      ctx.clearRect(0, 0, out.width, out.height);
+      ctx.drawImage(bitmaps[k], 0, 0);
+    };
+    const stream = out.captureStream(0);
+    const track = /** @type {any} */ (stream.getVideoTracks()[0]);
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
+    /** @type {Blob[]} */ const chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const stopped = new Promise((resolve, reject) => {
+      rec.onstop = () => resolve(null);
+      rec.onerror = (e) => reject(/** @type {any} */ (e).error || new Error('Recording failed.'));
+    });
+    rec.start(250);
+    const wait = (until) => new Promise((r) => setTimeout(r, Math.max(0, until - performance.now())));
+    try {
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) {
+        check();
+        play(i);
+        v.progress?.(`${label}: frame ${i + 1} of ${n}`);
+        track.requestFrame();
+        await wait(t0 + (i + 1) * frameMs); // the last frame stays for one frame time
+      }
+    } finally {
+      if (rec.state !== 'inactive') rec.stop();
+      await stopped.catch(() => {});
+      stream.getTracks().forEach((t) => t.stop());
+    }
+    check();
+    return { blob: new Blob(chunks, { type: 'video/webm' }), width: first.width, height: first.height, frames: n };
   } finally {
-    if (rec.state !== 'inactive') rec.stop();
-    await stopped.catch(() => {});
-    stream.getTracks().forEach((t) => t.stop());
     bitmaps.forEach((b) => b.close());
   }
-  return { blob: new Blob(chunks, { type: 'video/webm' }), width: first.width, height: first.height, frames: n };
+}
+
+/** A sample of the pixels of one frame for the GIF palette (about 250000 pixels over all frames). @param {Uint8ClampedArray} data @param {number} w @param {number} count frames */
+function sampleFrame(data, w, count) {
+  const px = data.length >> 2;
+  let step = Math.max(1, Math.floor(px * count / 250000));
+  if (step > 1 && w % step === 0) step++; // do not hit the same column every time
+  const out = new Uint8ClampedArray(Math.ceil(px / step) * 4);
+  for (let p = 0, o = 0; p < px; p += step, o += 4) { out[o] = data[p * 4]; out[o + 1] = data[p * 4 + 1]; out[o + 2] = data[p * 4 + 2]; out[o + 3] = data[p * 4 + 3]; }
+  return out;
 }

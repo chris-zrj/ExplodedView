@@ -127,32 +127,48 @@ function lzwBlocks(idx) {
 
 /**
  * Encode frames as an endless looping GIF.
- * @param {{width: number, height: number, frames: Uint8ClampedArray[], fps: number, transparent?: boolean}} o RGBA frames (getImageData data)
+ * Frames come as `frames` (RGBA arrays), or one by one from `getFrame(k)` for `count` frames (then `samples` gives the palette).
+ * `counts[k]` = how many video frames picture k stays (default 1).
+ * @param {{width: number, height: number, frames?: Uint8ClampedArray[], fps: number, transparent?: boolean,
+ *   counts?: number[], count?: number, samples?: Uint8ClampedArray[], getFrame?: (k: number) => (Uint8ClampedArray|Promise<Uint8ClampedArray>)}} o RGBA frames (getImageData data)
  * @param {(i: number, n: number) => (void|Promise<void>)} [onFrame] called after each frame; await it to keep the UI alive
  * @returns {Promise<Uint8Array>}
  */
 export async function encodeGif(o, onFrame) {
-  const { width, height, frames, fps } = o, tr = !!o.transparent;
-  const q = quantize(frames, tr ? 255 : 256, tr);
+  const { width, height, fps } = o, tr = !!o.transparent;
+  const count = o.count ?? (o.frames ? o.frames.length : 0);
+  const get = o.getFrame || ((/** @type {number} */ k) => /** @type {Uint8ClampedArray[]} */ (o.frames)[k]);
+  const q = quantize(o.samples || o.frames || [], tr ? 255 : 256, tr);
   const pal = new Uint8Array(768);
   pal.set(q.palette.subarray(0, 768));
   const tIndex = tr ? 255 : -1;
-  const out = [];
+  /** @type {Uint8Array[]} */ const parts = [];
+  /** @type {number[]} */ let out = [];
+  const flush = () => { parts.push(Uint8Array.from(out)); out = []; };
   const w16 = (v) => out.push(v & 255, (v >> 8) & 255);
   out.push(...[...'GIF89a'].map((c) => c.charCodeAt(0)));
   w16(width); w16(height);
   out.push(0xf7, 0, 0); // global palette, 256 colors; background index 0; aspect 0
   for (let i = 0; i < 768; i++) out.push(pal[i]);
   out.push(0x21, 0xff, 11, ...[...'NETSCAPE2.0'].map((c) => c.charCodeAt(0)), 3, 1, 0, 0, 0); // loop forever
-  const delays = frameDelays(frames.length, fps);
+  // Delay of picture k: its frames' share of the accumulated, rounded time (the sum stays exact).
+  const counts = o.counts || new Array(count).fill(1);
+  const delays = [];
+  for (let k = 0, acc = 0; k < count; k++) { const a = acc; acc += counts[k]; delays.push(Math.round(acc * 100 / fps) - Math.round(a * 100 / fps)); }
   const cache = new Int16Array(32768).fill(-1);
-  for (let f = 0; f < frames.length; f++) {
+  for (let f = 0; f < count; f++) {
     out.push(0x21, 0xf9, 4, (tr ? 8 : 4) | (tr ? 1 : 0), delays[f] & 255, delays[f] >> 8, tr ? tIndex : 0, 0);
     out.push(0x2c); w16(0); w16(0); w16(width); w16(height); out.push(0);
-    const idx = mapFrame(frames[f], q.palette, q.bins, q.avg, cache, tIndex);
+    const idx = mapFrame(await get(f), q.palette, q.bins, q.avg, cache, tIndex);
     for (const b of lzwBlocks(idx)) out.push(b);
-    if (onFrame) await onFrame(f + 1, frames.length);
+    flush();
+    if (onFrame) await onFrame(f + 1, count);
   }
   out.push(0x3b);
-  return Uint8Array.from(out);
+  flush();
+  const total = parts.reduce((a, b) => a + b.length, 0);
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const b of parts) { bytes.set(b, at); at += b.length; }
+  return bytes;
 }

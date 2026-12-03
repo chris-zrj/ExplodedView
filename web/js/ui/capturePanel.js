@@ -3,11 +3,13 @@ import { h, field, $ } from './dom.js';
 import { colorField } from './colorField.js';
 import { timingView } from './timing.js';
 import { videoSegments, videoLength, videoValueAt } from '../videoPlan.js';
-import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo } from '../screenshot.js';
+import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo, CanceledError } from '../screenshot.js';
 
 /** @typedef {import('../main.js').App} App */
 /** @typedef {import('../screenshot.js').Shot} Shot */
 
+/** Video scale choices (1x = size of the 3D view). */
+export const VIDEO_SCALES = [0.25, 0.5, 0.75, 1, 1.5, 2];
 const WEBM_FPS = [10, 15, 20, 25, 30, 60, 120];
 const GIF_FPS = [10, 15, 20, 25, 30, 50];
 
@@ -43,6 +45,8 @@ export class CapturePanel {
     this.secs = this.timing.speed;
     this.secs.dataset.role = 'video-secs';
     this.lenNote = h('div', { class: 'note' });
+    /** @type {AbortController|null} */ this.abort = null;
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.abort) { e.preventDefault(); e.stopPropagation(); this.cancel(); } }, true);
     this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record WebM'));
     const fv = h('fieldset', {}, h('legend', {}, 'Video'));
     this.vmode = /** @type {HTMLSelectElement} */ (h('select', {}, h('option', { value: 'both' }, 'Explode, then assemble'), h('option', { value: 'out' }, 'Explode only'), h('option', { value: 'in' }, 'Assemble only')));
@@ -52,7 +56,7 @@ export class CapturePanel {
     const sel = (opts, def) => /** @type {HTMLSelectElement} */ (h('select', {}, ...opts.map(([v, t]) => h('option', { value: v, selected: v === def }, t))));
     this.vformat = sel([['webm', 'WebM'], ['gif', 'GIF']], 'webm');
     this.vfps = sel(WEBM_FPS.map((f) => [String(f), String(f)]), '30');
-    this.vscale = sel([['0.5', '0.5x'], ['1', '1x']], '1');
+    this.vscale = sel(VIDEO_SCALES.map((x) => [String(x), x + 'x']), '1');
     this.vtransparent = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox' }));
     this.fpsNote = h('div', { class: 'note' });
     this.loadVideoPrefs();
@@ -140,7 +144,7 @@ export class CapturePanel {
       if (p.format === 'gif' || p.format === 'webm') this.vformat.value = p.format;
       this.fillFps();
       if ([...this.vfps.options].some((o) => o.value === String(p.fps))) this.vfps.value = String(p.fps);
-      if (p.scale === 0.5 || p.scale === 1) this.vscale.value = String(p.scale);
+      if (VIDEO_SCALES.includes(p.scale)) this.vscale.value = String(p.scale);
       this.vtransparent.checked = !!p.transparent;
     } catch { /* no storage: keep defaults */ }
   }
@@ -166,14 +170,21 @@ export class CapturePanel {
     const was = Number(this.vfps.value);
     this.fillFps();
     this.fpsNote.textContent = gif && was > 50 ? 'GIF: 50 fps max.' : '';
-    this.recBtn.textContent = gif ? 'Record GIF' : 'Record WebM';
+    if (!this.abort) this.recBtn.textContent = gif ? 'Record GIF' : 'Record WebM';
     if (!init) this.saveVideoPrefs();
   }
+
+  /** True while a video is recorded. */
+  get recording() { return !!this.abort; }
+
+  /** Stop a running recording (Cancel button or Esc). Nothing is saved. */
+  cancel() { this.abort?.abort(); }
 
   /** Record a video: frame by frame, so the result does not depend on the speed of the computer. */
   async record() {
     const app = this.app;
     if (!app.model) return;
+    if (this.abort) { this.cancel(); return; } // the button is "Cancel" while recording
     app._stopPlay('commit'); // Play would move the explode value during the video
     const model = app.model;
     const start = model.globals.explode;
@@ -181,30 +192,35 @@ export class CapturePanel {
     const format = /** @type {'webm'|'gif'} */ (this.vformat.value);
     const fps = Number(this.vfps.value);
     const segs = this.segments(), len = videoLength(segs);
-    this.recBtn.disabled = true;
+    const ctl = new AbortController();
+    this.abort = ctl;
+    this.recBtn.textContent = 'Cancel';
+    this.recBtn.title = 'Stop the recording (Esc). Nothing is saved.';
     app.status('Recording…');
     try {
       const { blob } = await recordVideo(app.viewer, {
         scale: Number(this.vscale.value), transparent: this.vtransparent.checked, background: this.bgValue,
         helpers: this.helpers.checked, labels: this.labels.checked, planes: this.planes.checked, selection: this.selHl.checked,
       }, app.annotations, {
-        format, fps, frames: Math.round(len * fps) + 1,
+        format, fps, frames: Math.round(len * fps) + 1, signal: ctl.signal,
         progress: (m) => app.status(m),
         // t goes from 0 to 1 over the whole video. Pauses hold the value.
         setT: (t) => {
-          const e = videoValueAt(segs, t * len);
-          model.globals.explode = peak * e;
+          model.globals.explode = peak * videoValueAt(segs, t * len);
           app.viewer.updateAll();
         },
+        frameKey: (t) => videoValueAt(segs, t * len),
       });
       downloadBlob(blob, shotFileName(model.fileName, new Date(), format));
       app.status('Video saved.');
     } catch (e) {
-      app.status('Recording failed: ' + /** @type {any} */ (e).message);
+      app.status(e instanceof CanceledError ? 'Recording canceled.' : 'Recording failed: ' + /** @type {any} */ (e).message);
     } finally {
       model.globals.explode = start;
       app.viewer.updateAll();
-      this.recBtn.disabled = false;
+      this.abort = null;
+      this.recBtn.textContent = this.vformat.value === 'gif' ? 'Record GIF' : 'Record WebM';
+      this.recBtn.title = '';
     }
   }
 }

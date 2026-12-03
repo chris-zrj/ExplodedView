@@ -835,6 +835,7 @@ async def main():
         raw = open(gpp, "rb").read()
         delays = [raw[i + 4] | (raw[i + 5] << 8) for i in range(len(raw) - 7) if raw[i:i + 3] == b"\x21\xf9\x04"]
         check("GIF with pauses: sum of frame delays is the video length (1 s + one frame, +-10 %)", 0.9 <= sum(delays) / 100 <= 1.1 + 0.05, [sum(delays), len(delays)])
+        check("GIF with pauses: the repeated pictures are stored once (fewer frames than the 21 video frames)", len(delays) < 21, len(delays))
         await pg.evaluate("""() => { const c = app.capture; const on = c.videoEl.querySelector('[data-role=pause-on]'); on.checked = false; on.dispatchEvent(new Event('change'));
             c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); c.vfps.value = '60'; c.vfps.dispatchEvent(new Event('change')); }""")
         mig = await pg.evaluate("""async () => { localStorage.removeItem('sev.playSpeed'); localStorage.setItem('sev.playSeconds', '3');
@@ -847,6 +848,42 @@ async def main():
             const r = [[...c.vfps.options].map(o => o.value).join(','), c.vfps.value, c.fpsNote.textContent];
             c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); return r; }""")
         check("GIF fps list stops at 50, 60 switches to 50 with a note", gfps[0] == "10,15,20,25,30,50" and gfps[1] == "50" and "50 fps max" in gfps[2], gfps)
+        sc = await pg.evaluate("[...app.capture.vscale.options].map(o => o.value + ':' + o.textContent).join(',')")
+        check("Video Scale options: 0.25x, 0.5x, 0.75x, 1x, 1.5x, 2x", sc == "0.25:0.25x,0.5:0.5x,0.75:0.75x,1:1x,1.5:1.5x,2:2x", sc)
+        # --- big videos: low memory limits force the safe paths (GIF: render twice, WebM: live rendering)
+        await pg.evaluate("""async () => { const m = await import('./js/screenshot.js'); window.__lim = m.LIMITS; m.LIMITS.gifKeepBytes = 1; m.LIMITS.webmKeepBytes = 1;
+            app.setPause({on: false}); app.setPlaySeconds(0.3); const c = app.capture; c.vmode.value = 'out'; c.vmode.dispatchEvent(new Event('change')); }""")
+        gbig = await rec_now("gif", 10)
+        gdb = await pg.evaluate(dec_gif, b64(gbig))
+        check("GIF over the memory limit (palette from samples, frames rendered twice) still gives a valid GIF at half size",
+              open(gbig, "rb").read(6) == b"GIF89a" and abs(gdb["w"] - view_w / 2) <= 1 and gdb["mid"] == 255, gdb)
+        wbig = await rec_now("webm", 10)
+        wdb = await pg.evaluate(dec_webm, b64(wbig))
+        check("WebM over the memory limit (live rendering) still gives a valid video at half size", abs(wdb["w"] - view_w / 2) <= 1, wdb)
+        await pg.evaluate("window.__lim.gifKeepBytes = 256e6; window.__lim.webmKeepBytes = 500e6")
+        # --- Cancel: button, Esc. Nothing downloads, explode value and view come back.
+        dls = []
+        pg.on("download", lambda d: dls.append(d.suggested_filename))
+        await pg.evaluate("""() => { app.setPlaySeconds(30); app.change('x', [{kind: 'global', id: '', key: 'explode', value: 0.4}]);
+            const c = app.capture, set = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('change')); };
+            c.vmode.value = 'both'; c.vmode.dispatchEvent(new Event('change')); set(c.vformat, 'gif'); set(c.vfps, 50); set(c.vscale, 1); }""")
+        await pg.wait_for_timeout(500)
+        await pg.evaluate("window.__cam = JSON.stringify(app.viewer.getCameraState())")
+        for how in ["button", "escape"]:
+            await pg.evaluate("window.__rec = app.capture.record(); 0")
+            await pg.wait_for_function("app.capture.recBtn.textContent === 'Cancel' && /frame \\d+ of/.test(document.getElementById('status').textContent)", timeout=20000)
+            if how == "button":
+                await pg.evaluate("app.capture.recBtn.click()")
+            else:
+                await pg.keyboard.press("Escape")
+            await pg.evaluate("window.__rec")
+            await pg.wait_for_timeout(1200)
+            cz = await pg.evaluate("""() => [document.getElementById('status').textContent, app.model.globals.explode, app.capture.recBtn.textContent, app.capture.recording,
+                JSON.stringify(app.viewer.getCameraState()) === window.__cam || [window.__cam, JSON.stringify(app.viewer.getCameraState())], app.viewer.renderer.domElement.clientWidth > 0]""")
+            check("Cancel by %s: status 'Recording canceled.', no download, explode value and view restored, button back" % how,
+                  "Recording canceled." in cz[0] and cz[1] == 0.4 and cz[2] == "Record GIF" and not cz[3] and cz[4] and not dls, [cz, dls])
+        await pg.evaluate("""() => { app.change('x0', [{kind: 'global', id: '', key: 'explode', value: 0}]); app.setPlaySeconds(3);
+            const c = app.capture, set = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('change')); }; set(c.vformat, 'webm'); set(c.vfps, 60); set(c.vscale, 1); }""")
 
         # --- layout: tabs. Left: Parts | Groups | Callouts | BOM. Right: Part | Explode | Display | Camera | Section | Output.
         left_tabs = await pg.evaluate("[...document.querySelectorAll('#left .tab')].map(t => t.textContent)")

@@ -1151,6 +1151,18 @@ test('storedStep: shown step 0, negative, empty and NaN make stored step 0 (step
   assert(storedStep(2.6) === 2, 'rounds');
 });
 
+test('GIF: repeated pictures get one longer delay; the sum stays exact', async () => {
+  const bytes = await encodeGif({ width: 4, height: 4, frames: [solid(255, 0, 0), solid(0, 0, 255)], fps: 10, counts: [3, 2] });
+  const d = []; for (let i = 0; i < bytes.length - 7; i++) if (bytes[i] === 0x21 && bytes[i + 1] === 0xf9 && bytes[i + 2] === 4) d.push(bytes[i + 4] | (bytes[i + 5] << 8));
+  assert(d.length === 2 && d[0] === 30 && d[1] === 20, JSON.stringify(d));
+});
+test('GIF: frame by frame with a sample palette gives the same pictures as all frames at once', async () => {
+  const fr = [solid(200, 30, 90), solid(10, 220, 40), solid(10, 20, 240)];
+  const all = await encodeGif({ width: 4, height: 4, frames: fr, fps: 10 });
+  const one = await encodeGif({ width: 4, height: 4, count: 3, samples: fr, getFrame: async (k) => fr[k], fps: 10 });
+  assert(all.length === one.length && all.every((b, i) => b === one[i]), 'same bytes');
+});
+
 // ---- report --------------------------------------------------------------------------------
 const out = document.getElementById('out');
 for (const r of results) {
