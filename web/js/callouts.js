@@ -113,7 +113,7 @@ export function distributeBoxes(boxes, axis) {
 
 /**
  * Move boxes apart so they do not overlap. Deterministic iterative push.
- * Only boxes with movable = true move. Pairs are taken in list order.
+ * Only boxes with movable = true move. Pairs are taken in list order; of two overlapping boxes the later one moves.
  * @param {{x: number, y: number, w: number, h: number, movable: boolean}[]} boxes
  * @param {{margin?: number, iterations?: number}} [o]
  * @returns {{x: number, y: number}[]}
@@ -134,8 +134,8 @@ export function arrangeBoxes(boxes, o = {}) {
       const useX = ox < oy;
       const d = useX ? (B.x + B.w / 2) - (A.x + A.w / 2) : (B.y + B.h / 2) - (A.y + A.h / 2);
       const s = d >= 0 ? 1 : -1;
-      const amount = (useX ? ox : oy) + 0.01;
-      const shareA = A.movable && B.movable ? 0.5 : A.movable ? 1 : 0;
+      const amount = (useX ? ox : oy) + 1;
+      const shareA = B.movable ? 0 : 1; // the later box moves (faster than half each)
       const k = useX ? 'x' : 'y';
       A[k] -= s * amount * shareA;
       B[k] += s * amount * (1 - shareA);

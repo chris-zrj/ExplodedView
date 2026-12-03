@@ -16,6 +16,7 @@ import { DISTINCT, deltaE, bestColor, distinctColors } from './colors.js';
 import { weldedNormals } from './edges.js';
 import { parseExpr, mmPerUnit } from './expr.js';
 import { numField, setLengthUnit, setNudgeMm, getNudgeMm } from './ui/numField.js';
+import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
 function test(name, fn) {
@@ -295,9 +296,10 @@ test('session JSON round trip', () => {
     { kind: 'part', id: a.parts[1].id, key: 'group', value: 'g1' },
     { kind: 'global', id: '', key: 'colorMode', value: 'group' },
     { kind: 'global', id: '', key: 'explode', value: 0.4 },
-    { kind: 'part', id: a.parts[0].id, key: 'label', value: { text: 'Custom', show: true, dx: 12, dy: -30, anchor: [1, 2, 3], size: 18 } },
+    { kind: 'calloutObj', id: 'c1', key: '*', value: newCallout('c1', [a.parts[0].id], { text: 'Custom', off: [12, -30], size: 18, targets: [{ part: a.parts[0].id, anchor: [1, 2, 3] }] }) },
+    { kind: 'calloutObj', id: 'c2', key: '*', value: newCallout('c2', [a.parts[1].id, a.parts[2].id], { style: 'balloon', leader: 'branch', over: { text: '#ff0000' } }) },
     { kind: 'part', id: a.parts[2].id, key: 'cut', value: false },
-    { kind: 'global', id: '', key: 'labels', value: { ...a.globals.labels, mode: 'marked', font: 'Arial', end: 'arrow' } },
+    { kind: 'global', id: '', key: 'labels', value: { ...a.globals.labels, show: false, font: 'Arial', end: 'arrow' } },
     { kind: 'global', id: '', key: 'section', value: { ...a.globals.section, mode: 'cutaway', planes: a.globals.section.planes.map((p, i) => ({ ...p, on: i < 2, pos: 0.3 })) } },
   ]);
   const cam = { position: [1, 2, 3], target: [0, 0, 0] };
@@ -399,26 +401,14 @@ test('painted group colors only its members, in any color mode', () => {
 });
 
 // ---- labels and reset session -----------------------------------------------------------------
-test('label show rules', () => {
-  const m = makeModel();
-  const p = m.parts[0];
-  assert(!m.labelShown(p));
-  m.apply([{ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'all' } }]);
-  assert(m.labelShown(p));
-  m.apply([{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, show: false } }]);
-  assert(!m.labelShown(p));
-  m.apply([{ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'marked' } },
-    { kind: 'part', id: p.id, key: 'label', value: { ...p.label, show: true } }]);
-  assert(m.labelShown(p) && !m.labelShown(m.parts[1]));
-});
-test('label anchor moves with the part', () => {
+test('callout anchor moves with the part', () => {
   const m = makeModel();
   const p = byName(m, 'block');
-  m.apply([{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, anchor: [1, 2, 3] } }]);
-  const a0 = m.labelAnchor(p);
+  const a0 = m.anchorWorld(p, [1, 2, 3]);
   m.apply([{ kind: 'part', id: p.id, key: 'offset', value: 10 }]);
-  const a1 = m.labelAnchor(p), d = m.displacement(p);
+  const a1 = m.anchorWorld(p, [1, 2, 3]), d = m.displacement(p);
   nearVec([a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]], d, 1e-9);
+  nearVec(m.localAnchor(p, a1), [1, 2, 3], 1e-9, 'local anchor');
 });
 test('reset session undoes all edits in one step', () => {
   const m = makeModel();
@@ -441,11 +431,151 @@ test('session: old file without labels/section gets defaults', () => {
   const json = serializeSession(m);
   delete json.globals.section;
   json.globals.labels = { mode: 'all' };
+  delete json.globals.callouts;
   for (const p of json.parts) { delete p.label; delete p.cut; }
   const r = sessionToChanges(m, json);
   m.apply(r.changes);
-  assert(m.globals.labels.mode === 'all' && m.globals.labels.font === 'Tahoma', 'labels merge');
+  assert(m.globals.labels.font === 'Tahoma' && m.globals.labels.show === true && !('mode' in m.globals.labels), 'labels merge');
+  assert(m.globals.callouts.length === 4, 'mode all: one callout per visible part');
   assert(m.globals.section.planes.length === 3);
+});
+
+// ---- callouts ---------------------------------------------------------------------------------
+/** Model with a plate and 4 bolts of one source name (like the sample assembly). */
+function boltModel() {
+  const m = (name, mesh) => ({ name, color: null, position: mesh.position, normal: null, index: mesh.index, brepFaces: [] });
+  const meshes = [m('plate', box(100, 60, 5))];
+  for (const [x, y] of [[-30, -20], [30, -20], [-30, 20], [30, 20]]) meshes.push(m('bolt_M10×90', box(10, 10, 90, [x, y, 0])));
+  return buildModel({ meshes, root: { name: '', meshes: [0, 1, 2, 3, 4], children: [] } }, { fileName: 'bolts.step', units: 'mm' });
+}
+const bolts = (m) => m.parts.filter((p) => p.srcName === 'bolt_M10×90').map((p) => p.id);
+
+test('callout: default text, placeholders and BOM item numbers', () => {
+  const m = boltModel();
+  const ids = bolts(m);
+  assert(m.calloutText(newCallout('c1', ids)) === '4X bolt_M10×90', m.calloutText(newCallout('c1', ids)));
+  assert(m.calloutText(newCallout('c1', [ids[1]])) === 'bolt_M10×90 (2)', 'one part: part name');
+  assert(m.calloutText(newCallout('c1', ids, { style: 'balloon' })) === '2', 'balloon: item number');
+  assert(m.calloutText(newCallout('c1', [m.parts[0].id], { style: 'balloon' })) === '1');
+  assert(m.calloutText(newCallout('c1', ids, { text: 'Item {item}: {qty} x {name}{desc}' })) === 'Item 2: 4 x bolt_M10×90', 'template');
+  assert(m.calloutText(newCallout('c1', [m.parts[0].id, ids[0]])) === 'plate, bolt_M10×90', 'mixed names');
+  assert(m.calloutText(newCallout('c1', [], { text: 'Free {x}' })) === 'Free {x}', 'unknown placeholder stays');
+  assert(deepEq(m.bomInfo('bolt_M10×90'), { item: 2, desc: '' }));
+});
+test('callout: create, edit, delete are undoable; list stays in id order', () => {
+  const m = boltModel();
+  const st = new CommandStack();
+  const ids = bolts(m);
+  st.execute(new SetPropsCommand(m, 'new', [{ kind: 'calloutObj', id: 'c2', key: '*', value: newCallout('c2', ids) }]));
+  st.execute(new SetPropsCommand(m, 'new', [{ kind: 'calloutObj', id: 'c1', key: '*', value: newCallout('c1', [m.parts[0].id]) }]));
+  assert(deepEq(m.globals.callouts.map((c) => c.id), ['c1', 'c2']), 'sorted');
+  assert(m.newCalloutId() === 'c3');
+  st.execute(new SetPropsCommand(m, 'text', [{ kind: 'callout', id: 'c2', key: 'text', value: 'Bolts' }]));
+  st.execute(new SetPropsCommand(m, 'move', [{ kind: 'callout', id: 'c2', key: 'off', value: [10, 20] }]));
+  assert(m.calloutText(m.calloutById('c2')) === 'Bolts' && deepEq(m.calloutById('c2').off, [10, 20]));
+  assert(m.calloutsOf(ids[0]).length === 1 && m.calloutsOf(m.parts[0].id)[0].id === 'c1');
+  st.execute(new SetPropsCommand(m, 'del', [{ kind: 'calloutObj', id: 'c1', key: '*', value: null }]));
+  assert(!m.calloutById('c1') && m.globals.callouts.length === 1);
+  st.undo();
+  assert(deepEq(m.globals.callouts.map((c) => c.id), ['c1', 'c2']), 'undo delete restores the place');
+  st.undo(); st.undo();
+  const c2 = m.calloutById('c2');
+  assert(c2.text === null && c2.off === null, 'undo edits');
+  st.undo(); st.undo();
+  assert(m.globals.callouts.length === 0, 'undo creates');
+  st.redo(); st.redo(); st.redo();
+  assert(m.calloutById('c2').text === 'Bolts' && m.globals.callouts.length === 2, 'redo');
+});
+
+/** A version 2 session of model m: labels (mode), part labels and notes. */
+function v2Session(m, mode, labels, notes = []) {
+  const json = JSON.parse(JSON.stringify(serializeSession(m)));
+  json.version = 2;
+  delete json.globals.callouts;
+  json.globals.labels = { mode, font: 'Arial', size: 12, box: 'none' };
+  json.globals.notes = notes;
+  json.parts.forEach((p, i) => { p.label = { text: null, show: null, dx: null, dy: null, anchor: null, size: null, ...(labels[i] || {}) }; });
+  return json;
+}
+const loadInto = (m, json) => { const r = sessionToChanges(m, json); m.apply(r.changes); return m.globals.callouts; };
+
+test('migration v2: marked labels become callouts (text, anchor, size, offset)', () => {
+  const m = makeModel();
+  const cs = loadInto(m, v2Session(makeModel(), 'marked', { 0: { show: true, text: 'Base', dx: 10, dy: -20, anchor: [1, 2, 3], size: 16 }, 1: { show: false }, 3: { text: 'Hidden custom' } }));
+  assert(cs.length === 2, 'count ' + cs.length);
+  const a = cs[0];
+  assert(a.show === true && a.text === 'Base' && deepEq(a.off, [10, -20]) && a.size === 16 && a.style === 'text', JSON.stringify(a));
+  assert(deepEq(a.targets, [{ part: m.parts[0].id, anchor: [1, 2, 3] }]));
+  assert(cs[1].show === false && cs[1].text === 'Hidden custom' && cs[1].targets[0].part === m.parts[3].id, 'custom label kept hidden');
+  assert(m.globals.labels.box === 'text' && !('mode' in m.globals.labels) && m.globals.labels.font === 'Arial');
+});
+test('migration v2: mode all = one callout per visible part (show != false)', () => {
+  const m = makeModel();
+  const json = v2Session(makeModel(), 'all', { 1: { show: false } });
+  json.parts[2].visible = false;
+  const cs = loadInto(m, json);
+  assert(deepEq(cs.map((c) => c.targets[0].part), [m.parts[0].id, m.parts[3].id]), JSON.stringify(cs.map((c) => c.targets)));
+  assert(cs.every((c) => c.show && c.text === null && c.off === null));
+});
+test('migration v2: mode off keeps custom labels as hidden callouts', () => {
+  const m = makeModel();
+  const cs = loadInto(m, v2Session(makeModel(), 'off', { 2: { text: 'Pin' }, 3: { dx: 5, dy: 6 } }));
+  assert(cs.length === 2 && cs.every((c) => c.show === false), JSON.stringify(cs));
+  assert(m.globals.labels.show === true);
+});
+test('migration v2: notes become callouts with a free place', () => {
+  const src = makeModel();
+  const m = makeModel();
+  const cs = loadInto(m, v2Session(src, 'off', { 1: { anchor: [0, 0, 5] } }, [
+    { id: 'n1', text: 'Two pins', parts: [src.parts[1].id, src.parts[2].id], pos: [0.3, 0.2], show: true },
+    { id: 'n2', text: 'Free text', parts: [], pos: [0.7, 0.8], show: false },
+  ]));
+  // The label of part 1 has an anchor (custom), so it gets a hidden callout too.
+  const notes = cs.filter((c) => c.free);
+  assert(notes.length === 2, 'notes ' + notes.length);
+  assert(notes[0].text === 'Two pins' && deepEq(notes[0].free, [0.3, 0.2]) && notes[0].targets.length === 2, JSON.stringify(notes[0]));
+  assert(deepEq(notes[0].targets[0].anchor, [0, 0, 5]), 'note leader keeps the label anchor');
+  assert(notes[1].targets.length === 0 && notes[1].show === false && notes[1].text === 'Free text');
+});
+test('session v3: callouts round trip; v2 fields written for old readers', () => {
+  const a = boltModel();
+  const ids = bolts(a);
+  a.apply([
+    { kind: 'calloutObj', id: 'c1', key: '*', value: newCallout('c1', [ids[0]], { text: 'B {qty}', off: [5, 6], targets: [{ part: ids[0], anchor: [0, 0, 1] }], size: 14 }) },
+    { kind: 'calloutObj', id: 'c3', key: '*', value: newCallout('c3', ids, { style: 'balloon', leader: 'branch' }) },
+    { kind: 'calloutObj', id: 'c4', key: '*', value: newCallout('c4', [], { text: 'Note', free: [0.2, 0.4] }) },
+  ]);
+  const json = JSON.parse(JSON.stringify(serializeSession(a)));
+  assert(json.version === 3 && json.globals.labels.mode === 'marked', 'v2 mode');
+  assert(deepEq(json.parts[1].label, { text: 'B 1', show: true, dx: 5, dy: 6, anchor: [0, 0, 1], size: 14 }), JSON.stringify(json.parts[1].label));
+  assert(json.parts[0].label.text === null && json.parts[0].label.show === null, 'other parts: default label');
+  assert(json.globals.notes.length === 1 && json.globals.notes[0].text === 'Note', 'free callouts as notes');
+  const b = boltModel();
+  b.apply(sessionToChanges(b, json).changes);
+  assert(deepEq(serializeSession(a), serializeSession(b)), 'round trip');
+  assert(deepEq(b.globals.callouts, a.globals.callouts));
+});
+test('callout snap, align and distribute', () => {
+  const s1 = snapBox(13, 21, { xs: [], ys: [] }, 8);
+  assert(s1.x === 16 && s1.y === 24, JSON.stringify(s1));
+  const s2 = snapBox(103, 47, { xs: [100], ys: [60] }, 8);
+  assert(s2.x === 100 && s2.y === 48, 'edge snap within 6 px, else grid: ' + JSON.stringify(s2));
+  const bx = [{ x: 10, y: 0, w: 20, h: 10 }, { x: 50, y: 30, w: 40, h: 10 }, { x: 200, y: 60, w: 10, h: 10 }];
+  assert(deepEq(alignBoxes(bx, 'left').map((p) => p.x), [10, 10, 10]));
+  assert(deepEq(alignBoxes(bx, 'right').map((p) => p.x), [190, 170, 200]));
+  assert(deepEq(alignBoxes(bx, 'bottom').map((p) => p.y), [60, 60, 60]));
+  const d = distributeBoxes(bx, 'h');
+  // span 10..210 = 200, boxes 70 wide: gap 65.
+  assert(deepEq(d.map((p) => p.x), [10, 95, 200]), JSON.stringify(d));
+});
+test('callout Arrange: deterministic, removes overlap, fixed boxes stay', () => {
+  const boxes = [];
+  for (let i = 0; i < 12; i++) boxes.push({ x: 100 + (i % 3) * 7, y: 100 + Math.floor(i / 3) * 5, w: 60, h: 18, movable: i !== 4 });
+  const r1 = arrangeBoxes(boxes), r2 = arrangeBoxes(boxes);
+  assert(deepEq(r1, r2), 'not deterministic');
+  const placed = boxes.map((b, i) => ({ ...b, ...r1[i] }));
+  for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) assert(!boxesOverlap(placed[i], placed[j]), `overlap ${i} ${j}`);
+  assert(r1[4].x === boxes[4].x && r1[4].y === boxes[4].y, 'fixed box moved');
 });
 
 // ---- section positions, hatch, traces, view cube ------------------------------------------------
@@ -560,7 +690,7 @@ test('outline normals are unit length and shared at welded corners', () => {
 test('session: newer file (unknown keys) loads, old field "pos" is also written', () => {
   const m = makeModel();
   const json = JSON.parse(JSON.stringify(serializeSession(m)));
-  assert(json.version === 2 && json.globals.section.planes.every((p) => typeof p.pos === 'number'), 'pos missing');
+  assert(json.version === 3 && json.globals.section.planes.every((p) => typeof p.pos === 'number'), 'pos missing');
   json.version = 9;
   json.futureThing = { x: 1 };
   json.globals.futureGlobal = 3;
