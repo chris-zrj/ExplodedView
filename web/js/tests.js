@@ -640,6 +640,21 @@ test('session v3: callouts round trip; v2 fields written for old readers', () =>
   assert(deepEq(serializeSession(a), serializeSession(b)), 'round trip');
   assert(deepEq(b.globals.callouts, a.globals.callouts));
 });
+test('session v3: a callout whose parts are all missing loads as a free text box', () => {
+  const a = boltModel();
+  const ids = bolts(a);
+  a.apply([
+    { kind: 'calloutObj', id: 'c1', key: '*', value: newCallout('c1', [ids[0]], { text: 'Kept', off: [5, 6] }) },
+    { kind: 'calloutObj', id: 'c2', key: '*', value: newCallout('c2', [ids[1]], { text: 'Gone', off: [5, 6] }) },
+  ]);
+  const json = JSON.parse(JSON.stringify(serializeSession(a)));
+  json.globals.callouts[1].targets = [{ part: 'p999', anchor: null }]; // a part that is not in this STEP file
+  const b = boltModel();
+  b.apply(sessionToChanges(b, json).changes);
+  const [c1, c2] = b.globals.callouts;
+  assert(c1.targets.length === 1 && !c1.free, 'c1 keeps its part');
+  assert(c2.targets.length === 0 && deepEq(c2.free, [0.5, 0.12]) && c2.text === 'Gone', JSON.stringify(c2));
+});
 // ---- BOM ------------------------------------------------------------------------------------
 /** Same parts as samples/sample_assembly.step (19 parts, 7 source names), in the same order. */
 function sampleLikeModel() {

@@ -898,7 +898,7 @@ export class App {
 
   /** Change that puts a laid-out callout box center at (cx, cy). @param {import('./annotations.js').CalloutItem} it @param {number} cx @param {number} cy @returns {Change} */
   _centerChange(it, cx, cy) {
-    if (it.c.free) {
+    if (it.free) {
       const { w, h } = this.annotations.size();
       return { kind: 'callout', id: it.id, key: 'free', value: [cx / Math.max(1, w), cy / Math.max(1, h)] };
     }
@@ -930,7 +930,7 @@ export class App {
   arrangeCallouts() {
     const items = this.annotations.layout();
     const sel = this.calloutSel.size > 0;
-    const boxes = items.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: sel ? this.calloutSel.has(it.id) : !it.c.off && !it.c.free }));
+    const boxes = items.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: sel ? this.calloutSel.has(it.id) : !it.c.off && !it.free }));
     const pos = arrangeBoxes(boxes);
     /** @type {Change[]} */
     const ch = [];
@@ -957,7 +957,7 @@ export class App {
     let moved = false;
     const others = this.annotations.items.filter((x) => x.id !== id);
     const edges = { xs: others.map((o) => o.x), ys: others.map((o) => o.y) };
-    const keys = hit.kind === 'label' ? [c0.free ? 'free' : 'off'] : ['targets', 'off'];
+    const keys = hit.kind === 'label' ? [it.free ? 'free' : 'off'] : ['targets', 'off'];
     const move = (/** @type {PointerEvent} */ ev) => {
       if (ev.pointerId !== e.pointerId) return;
       const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;

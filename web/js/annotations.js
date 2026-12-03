@@ -13,14 +13,16 @@ import { BOM_COLS, cellText } from './bom.js';
 /**
  * One laid-out callout (CSS pixels, relative to the canvas).
  * anchors: visible targets (i = index in callout.targets). gx, gy: centroid of the anchors.
- * cx, cy: box center; dx, dy: box center minus centroid. st: global style with the callout's own style on top.
+ * free: placed as a free text box (callout.free, or no parts). cx, cy: box center; dx, dy: box center minus centroid. st: global style with the callout's own style on top.
  * qty: "4X" next to a balloon; qw: its width (with the gap).
- * @typedef {{id: string, c: Callout, anchors: {i: number, partId: string, ax: number, ay: number}[],
+ * @typedef {{id: string, c: Callout, free: boolean, anchors: {i: number, partId: string, ax: number, ay: number}[],
  *   x: number, y: number, w: number, h: number, cx: number, cy: number, gx: number, gy: number, dx: number, dy: number,
  *   lines: string[], font: string, size: number, style: string, leader: string, st: any, qty: string, qw: number}} CalloutItem
  */
 
 const PAD_X = 5, PAD_Y = 3;
+/** Place of a free text box that has no place (fraction of the view). */
+export const DEFAULT_FREE = [0.5, 0.12];
 
 /** Junction of a branch leader: the anchor centroid (gx, gy) moved 40 % toward the box center (cx, cy). */
 export const branchJunction = (gx, gy, cx, cy) => [gx + 0.4 * (cx - gx), gy + 0.4 * (cy - gy)];
@@ -93,12 +95,14 @@ export class Annotations {
         const a = v.project(aw);
         if (a.front) anchors.push({ i, partId: p.id, ax: a.x, ay: a.y });
       });
-      if (c.targets.length && !anchors.length && !c.free) continue;
+      // A callout without parts is a free text box (default place if it has none, for example after its parts were deleted).
+      const free = c.free || (c.targets.length ? null : DEFAULT_FREE);
+      if (c.targets.length && !anchors.length && !free) continue;
       const size = c.size || st.size;
       const font = `${st.bold ? 'bold ' : ''}${size}px ${fontStack(st.font)}`;
       this.measure.font = font;
       const lines = model.calloutText(c).split('\n');
-      const tw = Math.max(c.free ? 36 : 0, ...lines.map((l) => this.measure.measureText(l).width));
+      const tw = Math.max(free ? 36 : 0, ...lines.map((l) => this.measure.measureText(l).width));
       const th = lines.length * size * 1.2;
       let w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(th) + 2 * PAD_Y;
       if (c.style === 'balloon') w = h = 2 * Math.ceil(Math.max(size * 0.95, Math.hypot(tw / 2, th / 2) + 2));
@@ -108,7 +112,7 @@ export class Annotations {
         gy = anchors.reduce((s, a) => s + a.ay, 0) / anchors.length;
       }
       let cx, cy;
-      if (c.free) { cx = c.free[0] * W; cy = c.free[1] * H; }
+      if (free) { cx = free[0] * W; cy = free[1] * H; }
       else if (c.off) { cx = gx + c.off[0]; cy = gy + c.off[1]; }
       else {
         // Automatic place: outside the screen rectangle of the model, in the direction of the anchors.
@@ -118,14 +122,14 @@ export class Annotations {
       if (!anchors.length) { gx = cx; gy = cy; }
       const qty = c.style === 'balloon' && G.balloonQty !== false && c.targets.length > 1 ? `${c.targets.length}X` : '';
       const qw = qty ? Math.ceil(this.measure.measureText(qty).width) + 4 : 0;
-      out.push({ id: c.id, c, anchors, x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, gx, gy, dx: cx - gx, dy: cy - gy,
+      out.push({ id: c.id, c, free: !!free, anchors, x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, gx, gy, dx: cx - gx, dy: cy - gy,
         lines, font, size, style: c.style, leader: c.leader, st, qty, qw });
     }
     // Automatic boxes: find a free place around the model rectangle (user places stay fixed).
     // If there is none (the view is tight), push them apart with the Arrange push instead.
-    const auto = out.filter((it) => !it.c.off && !it.c.free);
+    const auto = out.filter((it) => !it.c.off && !it.free);
     if (auto.length) {
-      const fixed = out.filter((it) => it.c.off || it.c.free).map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h }));
+      const fixed = out.filter((it) => it.c.off || it.free).map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h }));
       const bt = this.bomLayout();
       if (bt) fixed.push({ x: bt.x, y: bt.y, w: bt.w, h: bt.h }); // the BOM table is in the way too
       const r = rect || null;
@@ -136,7 +140,7 @@ export class Annotations {
         it.dx = it.cx - it.gx; it.dy = it.cy - it.gy;
       });
       if (placed.failed) {
-        const boxes = out.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: !it.c.off && !it.c.free }));
+        const boxes = out.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: !it.c.off && !it.free }));
         if (r) boxes.push({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0, movable: false });
         const pos = arrangeBoxes(boxes, { iterations: out.length > 60 ? 10 : 50 });
         out.forEach((it, i) => {

@@ -238,7 +238,8 @@ export function sessionToChanges(model, json) {
     callouts = g.callouts.filter((c) => c && c.id).map((c) => ({
       ...newCallout(c.id, []), ...clone(c),
       targets: (c.targets || []).map((t) => ({ part: mapId(t.part), anchor: t.anchor ?? null })).filter((t) => t.part),
-    })).sort((a, b) => calloutNum(a.id) - calloutNum(b.id));
+    })).map((c) => (c.targets.length || c.free ? c : { ...c, free: [0.5, 0.12] })) // all parts gone: a free text box
+      .sort((a, b) => calloutNum(a.id) - calloutNum(b.id));
   } else {
     callouts = migrateLabels(g, pending, mapId);
   }
