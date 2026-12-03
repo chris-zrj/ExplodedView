@@ -35,9 +35,10 @@
     <span class="sep"></span>
     <button id="btnResetAll" title="Put all parts back (explode 0)">Reset all</button>
     <label class="inline tb-explode" title="Explode all parts along their axes">Explode
-      <input id="explode" type="range" min="0" max="200" value="0" step="1">
-      <span id="explodeVal" class="num">0%</span>
+      <input id="explode" type="range" min="0" max="100" value="0" step="1">
+      <input id="explodeNum" type="number" min="0" max="100" step="1" value="0" aria-label="Explode in percent"><span class="num">%</span>
     </label>
+    <button id="btnPlay" aria-pressed="false" disabled title="Play explode 0 to 100 to 0 % in a loop (K)">Play</button>
     <span class="sep"></span>
     <button id="tbEdges" aria-pressed="false" title="Edges (E)">Edges</button>
     <button id="tbLabels" aria-pressed="false" title="Labels (L)">Labels</button>
