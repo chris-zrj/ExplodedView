@@ -2,6 +2,7 @@
 import { h, field, fmt } from './dom.js';
 import { colorField } from './colorField.js';
 import { LINE_TYPES } from '../partModel.js';
+import { THEMES } from '../themes.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -187,7 +188,7 @@ export class DisplayPanel {
     const oldBg = '#' + v.background.getHexString();
     fsQ.append(field('Background', colorField(app.viewBg || oldBg, { preview: (x) => v.setBackground(x), commit: (x) => app.setViewBackground(x), cancel: () => v.setBackground(oldBg),
       auto: { label: 'Theme default', color: oldBg, active: !app.viewBg, pick: () => app.setViewBackground('') } })));
-    const th = /** @type {HTMLSelectElement} */ (h('select', {}, h('option', { value: 'classic' }, 'Classic (light)'), h('option', { value: 'dark' }, 'Classic (dark)')));
+    const th = /** @type {HTMLSelectElement} */ (h('select', {}, ...THEMES.map((t) => h('option', { value: t.id }, t.name))));
     th.value = document.documentElement.dataset.theme || 'classic';
     th.addEventListener('change', () => app.applyTheme(th.value));
     fsQ.append(field('Theme', th));

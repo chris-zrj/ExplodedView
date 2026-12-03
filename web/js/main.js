@@ -22,11 +22,11 @@ import { UpdateDialog } from './ui/updateDialog.js';
 import { $, h } from './ui/dom.js';
 import { initSplitters } from './ui/splitters.js';
 import { sub, quatToMat3 } from './geomMath.js';
+import { THEMES, THEME_BG } from './themes.js';
 
 /** @typedef {import('./partModel.js').Change} Change */
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 
-const THEME_BG = { classic: '#e8e8e8', dark: '#2b2b2b' };
 
 export class App {
   constructor() {
@@ -900,8 +900,7 @@ export class App {
         { label: 'Small view cube', checked: () => !!this.viewCube.visible, action: () => this.setCubeVisible(!this.viewCube.visible) },
         { label: 'Axis indicator', checked: () => this.annotations.showTriad, action: () => this.setTriad(!this.annotations.showTriad) },
         { label: 'Show section planes', checked: () => vo.showPlanes, action: () => this.setViewOption({ showPlanes: !vo.showPlanes }) },
-        { label: 'Theme: classic', checked: () => document.documentElement.dataset.theme === 'classic', action: () => this.applyTheme('classic') },
-        { label: 'Theme: dark', checked: () => document.documentElement.dataset.theme === 'dark', action: () => this.applyTheme('dark') },
+        ...THEMES.map((t) => ({ label: 'Theme: ' + t.name, checked: () => document.documentElement.dataset.theme === t.id, action: () => this.applyTheme(t.id) })),
       ] },
       { title: 'Section', items: [
         { label: 'Section on/off', key: 'S', enabled: has, checked: () => !!this.model && this.model.globals.section.planes.some((p) => p.on), action: () => this.toggleSection() },
