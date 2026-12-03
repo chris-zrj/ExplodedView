@@ -22,6 +22,7 @@ import { autoPlace, placeAuto, branchJunction } from './annotations.js';
 import { PlayRun, playOffset, playValue, playCycle, loadPlaySpeed } from './play.js';
 import { videoSegments, videoLength, videoValueAt } from './videoPlan.js';
 import { estimateVideoBytes, formatBytes } from './videoSize.js';
+import { decodeReport, shapeAxis, dominantAxis, toMotion, normAxis } from './spacemouse.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -1179,6 +1180,50 @@ test('Video size estimate: grows with scale, FPS and length; GIF stores pauses o
 });
 test('formatBytes: kB and MB', () => {
   assert(formatBytes(120000) === '120 kB' && formatBytes(400000) === '400 kB' && formatBytes(1750000) === '1.8 MB' && formatBytes(25e6) === '25 MB' && formatBytes(10) === '1 kB');
+});
+
+// ---- SpaceMouse ----------------------------------------------------------------------------
+const dvOf = (...v) => { const d = new DataView(new ArrayBuffer(v.length * 2)); v.forEach((x, i) => d.setInt16(i * 2, x, true)); return d; };
+test('SpaceMouse decoder: report 1 with 6 axes (with negative values)', () => {
+  const r = decodeReport(1, dvOf(10, -20, 350, -350, 0, 7));
+  assert(deepEq(r, { t: [10, -20, 350], r: [-350, 0, 7] }), JSON.stringify(r));
+});
+test('SpaceMouse decoder: split reports 1 (move) and 2 (turn)', () => {
+  assert(deepEq(decodeReport(1, dvOf(1, 2, 3)), { t: [1, 2, 3] }));
+  assert(deepEq(decodeReport(2, dvOf(-4, 5, -6)), { r: [-4, 5, -6] }));
+});
+test('SpaceMouse decoder: buttons report 3 is a bit mask', () => {
+  assert(decodeReport(3, new DataView(Uint8Array.from([3, 0, 0, 0]).buffer)).buttons === 3);
+  assert(decodeReport(3, new DataView(Uint8Array.from([0x00, 0x01]).buffer)).buttons === 256);
+  assert(decodeReport(3, new DataView(Uint8Array.from([2]).buffer)).buttons === 2);
+});
+test('SpaceMouse decoder: short or unknown reports are ignored', () => {
+  assert(decodeReport(1, dvOf(1, 2)) === null && decodeReport(2, dvOf(1)) === null && decodeReport(9, dvOf(1, 2, 3)) === null);
+  assert(decodeReport(3, new DataView(new ArrayBuffer(0))) === null && decodeReport(1, new DataView(new ArrayBuffer(5))) === null);
+});
+test('SpaceMouse response: dead zone, odd, monotonic, range', () => {
+  assert(shapeAxis(0) === 0 && shapeAxis(0.05) === 0 && shapeAxis(-0.05) === 0, 'dead zone');
+  assert(shapeAxis(0.5) > 0 && shapeAxis(-0.5) < 0 && near(shapeAxis(0.5) + shapeAxis(-0.5), 0) === undefined, 'sign');
+  let prev = 0;
+  for (let v = 0.01; v <= 1.0001; v += 0.01) { const y = shapeAxis(v); assert(y >= prev, 'monotonic at ' + v); prev = y; }
+  near(shapeAxis(1), 1, 1e-9, 'full push'); near(shapeAxis(5), 1, 1e-9, 'clamped');
+  assert(shapeAxis(0.5) < 0.5, 'soft at the middle');
+  near(normAxis(350), 1); near(normAxis(-700), -1); near(normAxis(175, 350), 0.5); near(normAxis(100, 200), 0.5);
+});
+test('SpaceMouse: dominant axis keeps only the strongest', () => {
+  assert(deepEq(dominantAxis([0.2, -0.9, 0.3, 0, 0.5, 0]), [0, -0.9, 0, 0, 0, 0]));
+});
+test('SpaceMouse motion: signs, invert, switches, speed', () => {
+  const m = toMotion([1, 0, 0, 0, 0, 0], {}, 0.1);
+  assert(m.pan[0] < 0 && m.pan[1] === 0 && m.zoom === 0, 'push right: camera goes left');
+  assert(toMotion([1, 0, 0, 0, 0, 0], { invert: [true, false, false, false, false, false] }, 0.1).pan[0] > 0, 'invert');
+  assert(toMotion([0, 1, 0, 0, 0, 0], {}, 0.1).zoom > 0 && toMotion([0, 0, 1, 0, 0, 0], {}, 0.1).pan[1] > 0, 'pull = zoom in; push down = camera up');
+  assert(toMotion([0, 0, 0, 1, 0, 0], {}, 0.1).rot[0] > 0, 'turn');
+  assert(!toMotion([0, 0, 0, 1, 1, 1], { rotate: false }, 0.1).active && !toMotion([1, 1, 1, 0, 0, 0], { panzoom: false }, 0.1).active, 'switches');
+  assert(!toMotion([0.03, 0, -0.05, 0, 0, 0.02], {}, 0.1).active, 'dead zone = idle');
+  near(toMotion([1, 0, 0, 0, 0, 0], { speed: 2 }, 0.1).pan[0], 2 * m.pan[0], 1e-12, 'speed');
+  const d = toMotion([0.5, 0.9, 0, 0, 0, 0], { dominant: true }, 0.1);
+  assert(d.pan[0] === 0 && d.zoom > 0, 'dominant');
 });
 
 // ---- report --------------------------------------------------------------------------------

@@ -104,7 +104,7 @@ buttons, Labels (callouts on or off) and the Nudge step.
 - **Explode**: the Explode value, Play (speed and pause), the auto gap, the video
   and the step table.
 - **Display**: color scheme and overrides, edges, trace lines, quality and theme.
-- **Camera**: projection, views, model frame, fixed image scale and saved views.
+- **Camera**: projection, views, SpaceMouse, model frame, fixed image scale and saved views.
 - **Section**: section planes, slice or cutaway, caps and hatch.
 - **Output**: screenshots and session files. (The video is in the Explode tab.)
 
@@ -314,6 +314,28 @@ zoom is locked to a drawing scale (for example 1 : 2 at 300 dpi). Every model yo
 open gets the same scale, so images from different assemblies match.
 **From current view** takes the scale you see now. Capture at 2x gives twice the
 pixels per mm.
+
+## SpaceMouse (3Dconnexion)
+
+The SpaceMouse moves the camera. It needs Chrome or Edge (WebHID). It was
+designed for the SpaceMouse Wireless with 3DxWare installed, but other 3Dconnexion
+models should work.
+
+- First time: Camera tab > SpaceMouse > **Connect**, then choose the device. The
+  browser remembers it and connects again when you open the page.
+- Object style: push the cap, the model moves that way. Twist or tilt it, the
+  model turns. Push or pull the cap along the depth axis to zoom (perspective
+  and orthographic). The pivot is the center of the selected parts, or the model
+  center if nothing is selected.
+- Settings (saved in this browser): Speed, Rotation on or off, Pan / zoom on or
+  off, One axis at a time, invert for Move X, Y, Z and Turn X, Y, Z, the actions
+  of button 1 (default Fit) and button 2 (default Iso), and **Show raw values**
+  (the live 6 axis values and the buttons, to test a device).
+- Camera moves are not undo steps, like the mouse. Motion stops when the window
+  loses focus or the page is hidden.
+- 3DxWare can also send scroll or zoom to the browser. If the page scrolls or
+  zooms while you use the SpaceMouse, open the 3DxWare settings for Chrome or
+  Edge. Set its buttons and axes to "Disabled", or use the settings in the app.
 
 Trace lines (Display tab): ASME Y14.2 line types (phantom, center, hidden,
 continuous), weight thin 0.35 mm or thick 0.7 mm, dash size. Parts of a line

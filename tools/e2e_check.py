@@ -9,6 +9,7 @@ Set CHROME=/path/to/chrome to use a given browser.
 import asyncio
 import os
 import re
+import struct
 import sys
 import tempfile
 import zipfile
@@ -1086,6 +1087,96 @@ async def main():
             return {parts: app.model.parts.length, msRender: tt[10], msPick: pk[5]}; }""")
         check("200-part assembly loads", perf["parts"] == 201, perf)
         print("   software GL (no GPU), median: %.1f ms per frame with edges, %.1f ms per pick" % (perf["msRender"], perf["msPick"]))
+
+        # --- SpaceMouse: fake device through the report handler
+        await pg.evaluate("app.selection.set([])")
+        await pg.click("[data-tab=camera]")
+        await pg.wait_for_selector("[data-role=sm-connect]")
+        check("SpaceMouse box in the Camera tab", await pg.is_visible("[data-role=sm-connect]") and "Not connected" in (await pg.inner_text("[data-role=sm-status]"))
+              or "SpaceMouse needs" in (await pg.inner_text("[data-role=sm-status]")))
+        def rep(*v):
+            return list(struct.pack("<%dh" % len(v), *v))
+        cam = """() => { const c = app.viewer.camera, q = c.quaternion, t = app.viewer.controls.target;
+            const R = new c.position.constructor(1, 0, 0).applyQuaternion(q), D = new c.position.constructor(0, 0, -1).applyQuaternion(q);
+            return {p: c.position.toArray(), t: t.toArray(), R: R.toArray(), D: D.toArray(), zoom: app.viewer.orthoCam.zoom}; }"""
+        await pg.evaluate("app.spacemouse.set({speed: 1, rotate: true, panzoom: true, dominant: false, invert: [false,false,false,false,false,false], button1: 'fit', button2: 'iso', raw: false})")
+        undo0 = await pg.evaluate("app.stack.undoList.length")
+        c0 = await pg.evaluate(cam)
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); app.spacemouse._tick(0.1); }", rep(300, 0, 0))
+        c1 = await pg.evaluate(cam)
+        mv = [a - b for a, b in zip(c1["p"], c0["p"])]
+        tv = [a - b for a, b in zip(c1["t"], c0["t"])]
+        dr = sum(a * b for a, b in zip(mv, c0["R"]))
+        check("SpaceMouse: push right moves the model right (camera left), target moves along", dr < 0 and max(abs(a - b) for a, b in zip(mv, tv)) < 1e-6, [dr, mv, tv])
+        await pg.evaluate("app.spacemouse.set({invert: [true,false,false,false,false,false]})")
+        await pg.evaluate("() => { app.spacemouse._tick(0.1); app.spacemouse._tick(0.1); }")
+        c2 = await pg.evaluate(cam)
+        check("SpaceMouse: invert Move X flips the direction", sum((a - b) * r for a, b, r in zip(c2["p"], c1["p"], c0["R"])) > 0)
+        await pg.evaluate("app.spacemouse.set({invert: [false,false,false,false,false,false]})")
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); }", rep(0, 0, 0))
+        c3 = await pg.evaluate(cam)
+        await pg.evaluate("() => app.spacemouse._tick(0.1)")
+        check("SpaceMouse: zero report stops the motion", await pg.evaluate(cam) == c3 and not await pg.evaluate("app.spacemouse._moving()"))
+        await pg.evaluate("b => { app.spacemouse._feed(2, b); for (let i = 0; i < 4; i++) app.spacemouse._tick(0.1); }", rep(0, 0, 300))
+        c4 = await pg.evaluate(cam)
+        check("SpaceMouse: rotation report turns the view", sum(a * b for a, b in zip(c4["D"], c3["D"])) < 0.999, c4["D"])
+        await pg.evaluate("b => { app.spacemouse._feed(2, b); app.spacemouse._feed(1, [0,0,0,0,0,0]); }", rep(0, 0, 0))
+        zc = await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.2); return app.viewer.camera.position.distanceTo(app.viewer.controls.target); }", rep(0, 300, 0))
+        d0 = float(sum((a - b) ** 2 for a, b in zip(c4["p"], c4["t"])) ** 0.5)
+        check("SpaceMouse: pull zooms in (perspective)", zc < d0, [zc, d0])
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 0))
+        await pg.evaluate("app.viewer.setOptions({projection: 'ortho'})")
+        z0 = (await pg.evaluate(cam))["zoom"]
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.2); app.spacemouse._feed(1, [0,0,0,0,0,0]); }", rep(0, 300, 0))
+        check("SpaceMouse: pull zooms in (orthographic)", (await pg.evaluate(cam))["zoom"] > z0)
+        await pg.evaluate("app.viewer.setOptions({projection: 'persp'})")
+        # the frame loop moves the camera on its own while the cap is pushed, and idles after
+        a0 = await pg.evaluate(cam)
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(300, 0, 0))
+        await pg.wait_for_timeout(300)
+        a1 = await pg.evaluate(cam)
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 0))
+        await pg.wait_for_timeout(100)
+        a2 = await pg.evaluate(cam)
+        await pg.wait_for_timeout(150)
+        check("SpaceMouse: the frame loop moves the camera, then idles", a1["p"] != a0["p"] and a2 == await pg.evaluate(cam))
+        await pg.evaluate("app.viewer.setView('top'); app.spacemouse._feed(1, [0,0,0,0,0,0])")
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); app.spacemouse._feed(1, [0,0,0,0,0,0]); }", rep(300, 0, 0))
+        await pg.evaluate("app.spacemouse._feed(3, [1, 0, 0, 0])")
+        fit = await pg.evaluate("""() => { const t = app.viewer.controls.target, c = app.viewer._bounds(null).center; return t.distanceTo(c); }""")
+        check("SpaceMouse: button 1 runs Fit", fit < 1e-6, fit)
+        await pg.evaluate("app.spacemouse._feed(3, [0, 0, 0, 0]); app.spacemouse._feed(3, [2, 0, 0, 0])")
+        iso = await pg.evaluate("(() => { const d = app.viewer.viewDir(); return [d.x, d.y, d.z]; })()")
+        check("SpaceMouse: button 2 runs Iso", abs(abs(iso[0]) - abs(iso[1])) < 1e-3 and abs(iso[2]) > 0.3, iso)
+        check("SpaceMouse: no new undo steps", await pg.evaluate("app.stack.undoList.length") == undo0)
+        # settings: persist after a reload
+        await pg.evaluate("app.spacemouse.set({speed: 2.5, rotate: false, dominant: true, invert: [false,true,false,false,false,true], button1: 'top', button2: 'none', raw: true})")
+        await pg.evaluate("app.spacemouse._feed(1, [1,0,2,0,3,0])")
+        check("SpaceMouse: raw values shown", "Move 1 2 3" in (await pg.inner_text("[data-role=sm-rawtext]")) and await pg.is_visible("[data-role=sm-rawtext]"), await pg.evaluate("document.querySelector('[data-role=sm-rawtext]').outerHTML"))
+        pg3 = await ctx.new_page()
+        pg3.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        pg3.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+        await pg3.goto(BASE + "index.html")
+        await pg3.wait_for_function("window.app")
+        await pg3.click("[data-tab=camera]")
+        st = await pg3.evaluate("app.spacemouse.settings")
+        check("SpaceMouse: settings persist after a reload", st["speed"] == 2.5 and st["rotate"] is False and st["dominant"] is True and st["invert"] == [False, True, False, False, False, True]
+              and st["button1"] == "top" and st["button2"] == "none" and st["raw"] is True, st)
+        ui = await pg3.evaluate("[document.querySelector('[data-role=sm-button1]').value, document.querySelector('[data-role=sm-inv1]').checked, document.querySelector('[data-role=sm-rawtext]:not([type])') ? 1 : 0]")
+        check("SpaceMouse: the controls show the saved values", ui[0] == "top" and ui[1] is True, ui)
+        await pg3.close()
+        # a browser without WebHID: the note shows
+        ctx2 = await b.new_context(viewport={"width": 1366, "height": 768})
+        await ctx2.add_init_script("Object.defineProperty(navigator, 'hid', {value: undefined, configurable: true})")
+        pg4 = await ctx2.new_page()
+        pg4.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+        await pg4.goto(BASE + "index.html")
+        await pg4.wait_for_function("window.app")
+        await pg4.click("[data-tab=camera]")
+        check("SpaceMouse: without WebHID the note shows and Connect is off",
+              "SpaceMouse needs Chrome or Edge (WebHID)." in (await pg4.inner_text("[data-role=sm-status]")) and await pg4.is_disabled("[data-role=sm-connect]"))
+        await ctx2.close()
+        await pg.evaluate("app.spacemouse.set({speed: 1, rotate: true, dominant: false, invert: [false,false,false,false,false,false], button1: 'fit', button2: 'iso', raw: false})")
 
         # --- axis indicator: six half-axes draw without error and put ink in the corner
         tri = await pg.evaluate("""() => { const a = app.annotations, cv = document.createElement('canvas');
