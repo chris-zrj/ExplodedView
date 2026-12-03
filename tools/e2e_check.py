@@ -352,6 +352,18 @@ async def main():
         await pg.wait_for_timeout(300)
         await pg.screenshot(path=os.path.join(TMP, "dark.png"))
         await pg.evaluate("app.setViewOption({supersample: false}); app.applyTheme('classic');")
+        # --- every theme: no console errors, no horizontal overflow, 3D background follows the theme, screenshot
+        nerr = len(errs)
+        for tid in ["classic", "dark", "modern", "moderndark", "fluent", "m3", "glass"]:
+            await pg.evaluate("t => app.applyTheme(t)", tid)
+            await pg.wait_for_timeout(150)
+            r = await pg.evaluate("""() => ({ th: document.documentElement.dataset.theme, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth,
+                bg: '#' + app.viewer.background.getHexString(), css: getComputedStyle(document.documentElement).getPropertyValue('--view-bg').trim() })""")
+            check("theme %s: applied, no horizontal overflow, 3D background = theme --view-bg" % tid,
+                  r["th"] == tid and r["sw"] <= r["cw"] and r["bg"] == r["css"], r)
+            await pg.screenshot(path=os.path.join(TMP, "theme_%s.png" % tid))
+        check("themes load without console errors", len(errs) == nerr, errs[nerr:nerr + 3])
+        await pg.evaluate("app.applyTheme('classic')")
         rt = await pg.evaluate("""() => { const strip = (o) => { o = JSON.parse(JSON.stringify(o)); delete o.camera; return JSON.stringify(o); };
             app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
             app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
