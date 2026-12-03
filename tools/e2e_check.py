@@ -752,6 +752,54 @@ async def main():
         await v.save_as(vp)
         check("WebM recording downloads", vp.endswith(".webm") and os.path.getsize(vp) > 1000)
 
+        # --- video options: format, fps, scale, transparent
+        import base64
+        async def rec_video(fmt, fps, scale, transp, secs=0.2):
+            await pg.evaluate("""([f, r, s, t, s_]) => { const c = app.capture, set = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('change')); };
+                const inp = c.secs.querySelector('input'); inp.value = String(s_); inp.dispatchEvent(new Event('change')); inp.dispatchEvent(new Event('blur'));
+                c.vmode.value = 'out'; c.vmode.dispatchEvent(new Event('change'));
+                set(c.vformat, f); set(c.vfps, r); set(c.vscale, s); c.vtransparent.checked = t; c.vtransparent.dispatchEvent(new Event('change')); }""", [fmt, fps, scale, transp, secs])
+            async with pg.expect_download(timeout=60000) as d:
+                await pg.evaluate("app.capture.record()")
+            dv = await d.value
+            path = os.path.join(TMP, dv.suggested_filename)
+            await dv.save_as(path)
+            return path
+        view_w = await pg.evaluate("Math.round(app.viewer.renderer.domElement.clientWidth * app.viewer.basePixelRatio())")
+        dec_gif = """async (b64) => { const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            const bmp = await createImageBitmap(new Blob([bin], {type: 'image/gif'})); const c = document.createElement('canvas');
+            c.width = bmp.width; c.height = bmp.height; const x = c.getContext('2d'); x.drawImage(bmp, 0, 0);
+            return {w: bmp.width, a: x.getImageData(0, 0, 1, 1).data[3], mid: x.getImageData(bmp.width >> 1, bmp.height >> 1, 1, 1).data[3]}; }"""
+        dec_webm = """async (b64) => { const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(new Blob([bin], {type: 'video/webm'}));
+            await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('decode')); });
+            const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight; const x = c.getContext('2d');
+            x.drawImage(v, 0, 0); return {w: v.videoWidth, a: x.getImageData(0, 0, 1, 1).data[3], mid: x.getImageData(v.videoWidth >> 1, v.videoHeight >> 1, 1, 1).data[3]}; }"""
+        b64 = lambda path: base64.b64encode(open(path, "rb").read()).decode()
+        gp = await rec_video("gif", 10, 0.5, False)
+        gd = await pg.evaluate(dec_gif, b64(gp))
+        check("GIF at 0.5x downloads, starts with GIF89a, width is half the view",
+              gp.endswith(".gif") and open(gp, "rb").read(6) == b"GIF89a" and abs(gd["w"] - view_w / 2) <= 1, [gd, view_w])
+        gp2 = await rec_video("gif", 10, 0.5, True)
+        gd2 = await pg.evaluate(dec_gif, b64(gp2))
+        check("transparent GIF: corner of the first frame has alpha 0", gd2["a"] == 0, gd2)
+        wp = await rec_video("webm", 10, 0.5, False)
+        wd = await pg.evaluate(dec_webm, b64(wp))
+        check("WebM at 0.5x: video width is half the view", abs(wd["w"] - view_w / 2) <= 1, [wd, view_w])
+        wp2 = await rec_video("webm", 10, 0.5, True)
+        wd2 = await pg.evaluate(dec_webm, b64(wp2))
+        check("transparent WebM: corner has alpha 0", wd2["a"] == 0, wd2)
+        wp3 = await rec_video("webm", 60, 0.5, False, 1)
+        dur = await pg.evaluate("""async (b64) => { const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            const v = document.createElement('video'); v.src = URL.createObjectURL(new Blob([bin], {type: 'video/webm'}));
+            await new Promise((ok) => { v.onloadedmetadata = ok; }); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise((ok) => { v.ontimeupdate = ok; }); }
+            return v.duration; }""", b64(wp3))
+        check("WebM at 60 fps: duration is right (1 s, +-10 %)", 0.9 <= dur <= 1.1 + 0.02, dur)
+        gfps = await pg.evaluate("""() => { const c = app.capture; c.vformat.value = 'gif'; c.vformat.dispatchEvent(new Event('change'));
+            const r = [[...c.vfps.options].map(o => o.value).join(','), c.vfps.value, c.fpsNote.textContent];
+            c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); return r; }""")
+        check("GIF fps list stops at 50, 60 switches to 50 with a note", gfps[0] == "10,15,20,25,30,50" and gfps[1] == "50" and "50 fps max" in gfps[2], gfps)
+
         # --- layout: tabs. Left: Parts | Groups | Callouts | BOM. Right: Part | Explode | Display | Camera | Section | Output.
         left_tabs = await pg.evaluate("[...document.querySelectorAll('#left .tab')].map(t => t.textContent)")
         right_tabs = await pg.evaluate("[...document.querySelectorAll('#right .tab')].map(t => t.textContent)")
@@ -804,7 +852,7 @@ async def main():
         check("Explode tab: step [+] in a row sets the step (stored from 0) in one undo step", st2 == [1, 1], st2)
         await pg.evaluate("app.stack.undo()")
         check("Explode tab: Video box with the record button is here, not in the Output tab",
-              await pg.is_visible("#explodePanel button:has-text('Record explode')") and await pg.locator("#capture button:has-text('Record explode')").count() == 0)
+              await pg.is_visible("#explodePanel button:has-text('Record WebM')") and await pg.locator("#capture button:has-text('Record WebM')").count() == 0)
 
         # --- Part tab: Step shown from 1 (of N), numbers rounded for display, different values show the placeholder and typing sets all
         ids9 = await pg.evaluate("app.model.parts.map(p => p.id)")

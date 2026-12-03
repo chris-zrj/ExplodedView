@@ -13,15 +13,16 @@ export function shotFileName(model, d, ext = 'png') {
 }
 
 /**
- * Render the scene at scale x the canvas pixel size and return a PNG.
- * The 3D image is copied to a 2D canvas right after the render (same task), so
+ * Render the scene at scale x the canvas pixel size into a 2D canvas.
+ * The 3D image is copied to the 2D canvas right after the render (same task), so
  * preserveDrawingBuffer is not necessary. Then the callout labels are drawn on top.
  * @param {import('./scene.js').Viewer} viewer
- * @param {CaptureOptions & {labels?: boolean}} opt
+ * @param {CaptureOptions & {labels?: boolean, planes?: boolean, selection?: boolean}} opt
  * @param {import('./annotations.js').Annotations|null} [annotations]
- * @returns {Promise<{blob: Blob, width: number, height: number, clamped: boolean}>}
+ * @param {HTMLCanvasElement} [reuse] draw into this canvas (cleared first) instead of a new one
+ * @returns {{canvas: HTMLCanvasElement, width: number, height: number, clamped: boolean}}
  */
-export function captureCanvas(viewer, opt, annotations = null) {
+export function renderFrame(viewer, opt, annotations = null, reuse) {
   const r = viewer.renderer;
   const canvas = r.domElement;
   const oldRatio = r.getPixelRatio();
@@ -60,22 +61,17 @@ export function captureCanvas(viewer, opt, annotations = null) {
     viewer.render();
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
     if (width !== want.w || height !== want.h) clamped = true;
-    const out = document.createElement('canvas');
-    out.width = width;
-    out.height = height;
-    const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d'));
+    const out = reuse || document.createElement('canvas');
+    if (out.width !== width || out.height !== height) { out.width = width; out.height = height; }
+    const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d', { willReadFrequently: !!reuse && !out.dataset.stream }));
+    ctx.clearRect(0, 0, width, height);
     ctx.drawImage(canvas, 0, 0);
     restore();
     if (annotations && opt.labels !== false) annotations.draw(ctx, width / Math.max(1, cssW));
-    return new Promise((resolve, reject) => {
-      out.toBlob((blob) => {
-        if (blob) resolve({ blob, width, height, clamped });
-        else reject(new Error('The browser could not make the PNG.'));
-      }, 'image/png');
-    });
+    return { canvas: out, width, height, clamped };
   } catch (e) {
     restore();
-    return Promise.reject(e);
+    throw e;
   }
   function restore() {
     viewer.scene.background = oldBg;
@@ -88,6 +84,25 @@ export function captureCanvas(viewer, opt, annotations = null) {
     r.setSize(cssW, cssH, false);
     viewer.requestRender();
   }
+}
+
+/**
+ * Render the scene at scale x the canvas pixel size and return a PNG.
+ * @param {import('./scene.js').Viewer} viewer
+ * @param {CaptureOptions & {labels?: boolean}} opt
+ * @param {import('./annotations.js').Annotations|null} [annotations]
+ * @returns {Promise<{blob: Blob, width: number, height: number, clamped: boolean}>}
+ */
+export function captureCanvas(viewer, opt, annotations = null) {
+  let f;
+  try { f = renderFrame(viewer, opt, annotations); } catch (e) { return Promise.reject(e); }
+  const { canvas, width, height, clamped } = f;
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve({ blob, width, height, clamped });
+      else reject(new Error('The browser could not make the PNG.'));
+    }, 'image/png');
+  });
 }
 
 /** Download a blob. @param {Blob} blob @param {string} name */
@@ -124,39 +139,89 @@ export async function zipShots(shots) {
   return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
 
+const nextTask = () => new Promise((r) => setTimeout(r, 0));
+
 /**
- * Record the canvas while a function animates the scene.
- * @param {HTMLCanvasElement} canvas
- * @param {(t: number) => void} step called each frame with t in 0..1
- * @param {number} seconds
- * @param {(on: boolean) => void} setContinuous
- * @returns {Promise<Blob>}
+ * Record a video frame by frame. Every frame is rendered like a screenshot (same size,
+ * background and overlays), so the result does not depend on the speed of the computer
+ * (GIF) or only in its timing (WebM).
+ * @param {import('./scene.js').Viewer} viewer
+ * @param {CaptureOptions & {labels?: boolean, planes?: boolean, selection?: boolean}} opt
+ * @param {import('./annotations.js').Annotations|null} annotations
+ * @param {{format: 'webm'|'gif', fps: number, frames: number, setT: (t: number) => void, progress?: (msg: string) => void}} v
+ *   setT is called with t from 0 to 1 before each frame.
+ * @returns {Promise<{blob: Blob, width: number, height: number, frames: number}>}
  */
-export function recordWebM(canvas, step, seconds, setContinuous) {
-  if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
-    return Promise.reject(new Error('This browser cannot record video.'));
+export async function recordVideo(viewer, opt, annotations, v) {
+  const n = Math.max(2, v.frames), frameMs = 1000 / v.fps;
+  const label = v.format === 'gif' ? 'GIF' : 'WebM';
+  const frame = (i, reuse) => { v.setT(i / (n - 1)); return renderFrame(viewer, opt, annotations, reuse); };
+  if (v.format === 'gif') {
+    const { encodeGif } = await import('./gif.js');
+    /** @type {Uint8ClampedArray[]} */ const frames = [];
+    let width = 0, height = 0;
+    const tmp = document.createElement('canvas');
+    for (let i = 0; i < n; i++) {
+      v.progress?.(`${label}: rendering frame ${i + 1} of ${n}`);
+      const f = frame(i, tmp);
+      width = f.width; height = f.height;
+      frames.push(tmp.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height).data);
+      await nextTask();
+    }
+    const bytes = await encodeGif({ width, height, frames, fps: v.fps, transparent: opt.transparent }, async (k, m) => {
+      v.progress?.(`${label}: encoding frame ${k} of ${m}`);
+      await nextTask();
+    });
+    return { blob: new Blob([bytes], { type: 'image/gif' }), width, height, frames: n };
   }
+  if (typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record video.');
+  const out = document.createElement('canvas');
+  out.dataset.stream = '1';
   const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   const mimeType = types.find((t) => MediaRecorder.isTypeSupported(t)) || '';
-  const stream = canvas.captureStream(30);
+  // Rendering can be slower than the frame time. So the frames are rendered first and kept
+  // as bitmaps, then played at the exact pace. Too many big frames use live rendering.
+  const first = frame(0, out);
+  const bytes = first.width * first.height * 4 * n;
+  /** @type {ImageBitmap[]} */ const bitmaps = [];
+  if (bytes <= 500e6) {
+    for (let i = 0; i < n; i++) {
+      v.progress?.(`${label}: rendering frame ${i + 1} of ${n}`);
+      if (i > 0) frame(i, out);
+      bitmaps.push(await createImageBitmap(out));
+      if (i % 4 === 3) await nextTask();
+    }
+  }
+  const play = (i) => {
+    if (!bitmaps.length) { if (i > 0) frame(i, out); return; }
+    const ctx = /** @type {CanvasRenderingContext2D} */ (out.getContext('2d'));
+    ctx.clearRect(0, 0, out.width, out.height);
+    ctx.drawImage(bitmaps[i], 0, 0);
+  };
+  const stream = out.captureStream(0);
+  const track = /** @type {any} */ (stream.getVideoTracks()[0]);
   const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8_000_000 });
-  const chunks = [];
+  /** @type {Blob[]} */ const chunks = [];
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  return new Promise((resolve, reject) => {
-    rec.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      resolve(new Blob(chunks, { type: 'video/webm' }));
-    };
+  const stopped = new Promise((resolve, reject) => {
+    rec.onstop = () => resolve(null);
     rec.onerror = (e) => reject(/** @type {any} */ (e).error || new Error('Recording failed.'));
-    setContinuous(true);
-    rec.start(250);
-    const t0 = performance.now();
-    const tick = () => {
-      const t = Math.min(1, (performance.now() - t0) / (seconds * 1000));
-      step(t);
-      if (t < 1) requestAnimationFrame(tick);
-      else setTimeout(() => { setContinuous(false); rec.stop(); }, 150);
-    };
-    requestAnimationFrame(tick);
   });
+  rec.start(250);
+  const wait = (until) => new Promise((r) => setTimeout(r, Math.max(0, until - performance.now())));
+  try {
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) {
+      play(i);
+      v.progress?.(`${label}: frame ${i + 1} of ${n}`);
+      track.requestFrame();
+      await wait(t0 + (i + 1) * frameMs); // the last frame stays for one frame time
+    }
+  } finally {
+    if (rec.state !== 'inactive') rec.stop();
+    await stopped.catch(() => {});
+    stream.getTracks().forEach((t) => t.stop());
+    bitmaps.forEach((b) => b.close());
+  }
+  return { blob: new Blob(chunks, { type: 'video/webm' }), width: first.width, height: first.height, frames: n };
 }
