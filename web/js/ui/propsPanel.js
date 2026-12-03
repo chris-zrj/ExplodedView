@@ -126,7 +126,7 @@ export class PropsPanel {
     fsEx.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Drag the part where it should be when exploded, then click: that place becomes its exploded place', onclick: () => app.setExplodeFromCurrent(units) }, 'Set from current place'),
       h('button', { title: 'Back to the automatic distance', onclick: () => app.change('Explode auto', units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'auto' }, { ...uref(x), key: 'explodeDist', value: null }])) }, 'Auto')));
-    fsEx.append(h('div', { class: 'note' }, 'At Explode 100 % the part is at Offset + Distance. With steps, the slider moves step 0 first, then step 1, ...'));
+    fsEx.append(h('div', { class: 'note' }, 'At Explode 100 % the part is at Offset + Distance. With steps, the slider moves step 1 first, then step 2, ...'));
 
     // ---- Look
     const fsLook = h('fieldset', {}, h('legend', {}, 'Look'));

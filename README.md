@@ -106,7 +106,7 @@ buttons, Labels (callouts on or off) and the Nudge step.
 - **Display**: color scheme and overrides, edges, trace lines, quality and theme.
 - **Camera**: projection, views, model frame, fixed image scale and saved views.
 - **Section**: section planes, slice or cutaway, caps and hatch.
-- **Output**: screenshots, video and session files.
+- **Output**: screenshots and session files. (The video is in the Explode tab.)
 
 Each box in a panel has a title (the legend). Click the title to fold the box.
 The folded boxes stay folded in this browser.
@@ -133,7 +133,7 @@ The toolbar **Explode** slider and its **%** field go from 0 to 100 %. 0 % is
 assembled. 100 % is your exploded layout. Each part (or group) has an explode
 **Mode** in the Part tab: Auto (away from center), Auto, + side, Auto, − side,
 **Distance** or Do not move. Each part also has a **Distance** and a **Step**.
-Steps move one after the other: step 0 first, then 1, and so on, on the slider
+Steps move one after the other: step 1 first, then 2, and so on, on the slider
 and in the video.
 
 Easy way: set Explode to 0, drag parts where they must go, then click **Set
@@ -336,8 +336,8 @@ Ctrl+A select all, Delete delete the selected callouts, Esc clear the selection
   trace lines (style: color, width, dashed), session save and load (JSON, also by
   drag and drop), standard views, Fit, camera bookmarks, B-rep edges, section
   planes with caps (slice or cutaway, per-part), axis indicator with six
-  directions, WebM video of explode and assemble, six themes (classic, modern,
-  Fluent, Material 3 and Liquid glass; light and dark).
+  directions, WebM video of explode and assemble, seven themes (Classic light and dark,
+  Modern light and dark, Fluent, Material 3 and Liquid glass).
 - Quality: smooth, antialiased edge lines (fat lines), no lines inside fillets
   and chamfers (only B-rep face borders), tangent edges on/off, mesh quality
   (draft, normal, fine) with Reload that keeps your edits, supersampling.

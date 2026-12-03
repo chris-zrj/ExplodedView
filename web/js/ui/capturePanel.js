@@ -103,6 +103,7 @@ export class CapturePanel {
   async record() {
     const app = this.app;
     if (!app.model) return;
+    app._stopPlay('commit'); // Play would move the explode value during the video
     const model = app.model;
     const start = model.globals.explode;
     const peak = start > 0.05 ? start : 1;
