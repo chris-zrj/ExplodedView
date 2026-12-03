@@ -147,6 +147,8 @@ to stop. Stopping keeps the value, as one undo step. Undo stops Play and goes
 back to the value from before Play.
 
 The video can play explode and assemble, explode only, or assemble only.
+**Time** is the time for one motion. "Explode, then assemble" has two motions,
+so the video is two times as long (Time 0.5 s gives a 1 s video).
 
 ## Colors
 

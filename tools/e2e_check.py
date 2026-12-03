@@ -740,7 +740,11 @@ async def main():
             app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
             app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
         check("reset session, then load session restores everything (callouts, section, groups)", rt[0] and rt[1], rt)
-        await pg.evaluate("app.capture.secs.innerHTML = '<option value=1>1</option>'")
+        vl = await pg.evaluate("""() => { const c = app.capture, inp = c.secs.querySelector('input'), r = {};
+            inp.value = '0.5'; inp.dispatchEvent(new Event('change')); inp.dispatchEvent(new Event('blur'));
+            for (const m of ['both', 'out', 'in']) { c.vmode.value = m; c.vmode.dispatchEvent(new Event('change')); r[m] = c.videoSeconds(); }
+            c.vmode.value = 'both'; c.vmode.dispatchEvent(new Event('change')); r.note = c.lenNote.textContent; return r; }""")
+        check("video time 0.5 s: explode then assemble = 1 s, one motion = 0.5 s", vl["both"] == 1 and vl["out"] == 0.5 and vl["in"] == 0.5 and "1 s" in vl["note"], vl)
         async with pg.expect_download(timeout=20000) as dl2:
             await pg.evaluate("app.capture.record()")
         v = await dl2.value
