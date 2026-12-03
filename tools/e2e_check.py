@@ -1113,9 +1113,9 @@ async def main():
         c2 = await pg.evaluate(cam)
         check("SpaceMouse: invert Move X flips the direction", sum((a - b) * r for a, b, r in zip(c2["p"], c1["p"], c0["R"])) > 0)
         await pg.evaluate("app.spacemouse.set({invert: [false,false,false,false,false,false]})")
-        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); }", rep(0, 0, 0))
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); for (let i = 0; i < 12; i++) app.spacemouse._tick(0.05); }", rep(0, 0, 0))
         c3 = await pg.evaluate(cam)
-        await pg.evaluate("() => app.spacemouse._tick(0.1)")
+        await pg.evaluate("() => app.spacemouse._tick(0.05)")
         check("SpaceMouse: zero report stops the motion", await pg.evaluate(cam) == c3 and not await pg.evaluate("app.spacemouse._moving()"))
         await pg.evaluate("b => { app.spacemouse._feed(2, b); for (let i = 0; i < 4; i++) app.spacemouse._tick(0.1); }", rep(0, 0, 300))
         c4 = await pg.evaluate(cam)
@@ -1136,12 +1136,12 @@ async def main():
         await pg.wait_for_timeout(300)
         a1 = await pg.evaluate(cam)
         await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 0))
-        await pg.wait_for_timeout(100)
+        await pg.wait_for_timeout(500)
         a2 = await pg.evaluate(cam)
         await pg.wait_for_timeout(150)
         check("SpaceMouse: the frame loop moves the camera, then idles", a1["p"] != a0["p"] and a2 == await pg.evaluate(cam))
-        await pg.evaluate("app.viewer.setView('top'); app.spacemouse._feed(1, [0,0,0,0,0,0])")
-        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); app.spacemouse._feed(1, [0,0,0,0,0,0]); }", rep(300, 0, 0))
+        await pg.evaluate("app.viewer.setView('top'); app.spacemouse._feed(1, [0,0,0,0,0,0]); app.spacemouse.stop()")
+        await pg.evaluate("b => { app.spacemouse._feed(1, b); app.spacemouse._tick(0.1); app.spacemouse._feed(1, [0,0,0,0,0,0]); app.spacemouse.stop(); }", rep(300, 0, 0))
         await pg.evaluate("app.spacemouse._feed(3, [1, 0, 0, 0])")
         fit = await pg.evaluate("""() => { const t = app.viewer.controls.target, c = app.viewer._bounds(null).center; return t.distanceTo(c); }""")
         check("SpaceMouse: button 1 runs Fit", fit < 1e-6, fit)
@@ -1149,6 +1149,54 @@ async def main():
         iso = await pg.evaluate("(() => { const d = app.viewer.viewDir(); return [d.x, d.y, d.z]; })()")
         check("SpaceMouse: button 2 runs Iso", abs(abs(iso[0]) - abs(iso[1])) < 1e-3 and abs(iso[2]) > 0.3, iso)
         check("SpaceMouse: no new undo steps", await pg.evaluate("app.stack.undoList.length") == undo0)
+        # --- SpaceMouse: wheel events from 3DxWare are ignored while the cap moves
+        await pg.evaluate("app.spacemouse.stop(); app.spacemouse.set({speed: 20, ignoreWheel: true}); app.viewer.setOptions({projection: 'persp'}); app.viewer.fit()")
+        await pg.wait_for_timeout(400)
+        dist = "() => app.viewer.camera.position.distanceTo(app.viewer.controls.target)"
+        wheel = "() => { const c = app.viewer.renderer.domElement, r = c.getBoundingClientRect(); c.dispatchEvent(new WheelEvent('wheel', {deltaY: -300, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true})); }"
+        w0 = await pg.evaluate(dist)
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 200))
+        await pg.evaluate(wheel)
+        await pg.wait_for_timeout(50)
+        check("SpaceMouse: a wheel event is ignored while the cap moves", abs(await pg.evaluate(dist) - w0) < 1e-9, [await pg.evaluate(dist), w0])
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 0))
+        await pg.wait_for_timeout(500)
+        await pg.evaluate(wheel)
+        await pg.wait_for_timeout(100)
+        check("SpaceMouse: the wheel zooms again when the cap is at rest", await pg.evaluate(dist) < w0 - 1e-6, [await pg.evaluate(dist), w0])
+        await pg.evaluate("app.spacemouse.set({ignoreWheel: false})")
+        await pg.evaluate("b => app.spacemouse._feed(1, b)", rep(0, 0, 200))
+        w1 = await pg.evaluate(dist)
+        await pg.evaluate(wheel)
+        await pg.wait_for_timeout(50)
+        check("SpaceMouse: with the option off the wheel still works", await pg.evaluate(dist) < w1 - 1e-6)
+        await pg.evaluate("app.spacemouse.set({ignoreWheel: true}); app.spacemouse.stop()")
+        # combined zoom and rotation: smooth path (no single-tick spikes)
+        await pg.evaluate("app.viewer.fit()")
+        path = await pg.evaluate("""() => {
+          const sm = app.spacemouse, v = app.viewer, out = [], rp = (...a) => Array.from(new Uint8Array(new Int16Array(a).buffer)); sm.stop();
+          let pd = v.camera.position.distanceTo(v.controls.target), pdir = v.camera.getWorldDirection(new v.camera.position.constructor());
+          for (let i = 0; i < 80; i++) {
+            if (i === 0) { sm._feed(1, [0, 0, 0, 0, 0, 0]); }
+            const k = i < 60 ? 1 : 0;
+            sm._feed(1, rp(0, 300 * k, 0)); sm._feed(2, rp(0, 0, 250 * k));
+            sm._tick(0.016 + (i % 3) * 0.008);
+            const d = v.camera.position.distanceTo(v.controls.target), dir = v.camera.getWorldDirection(new v.camera.position.constructor());
+            out.push([Math.abs(Math.log(d / pd)), Math.acos(Math.min(1, dir.dot(pdir)))]); pd = d; pdir = dir;
+          }
+          sm.stop(); return out; }""")
+        mz = max(p[0] for p in path); ma = max(p[1] for p in path)
+        check("SpaceMouse: zoom and rotation together move smoothly (no spikes)", mz < 0.41 and ma < 0.36 and path[0][1] < 0.7 * ma and path[10][0] > 0 and path[10][1] > 0
+              and max(abs(path[i][1] - path[i - 1][1]) for i in range(1, 60)) < 0.2, [mz, ma])
+        # the default speed is 20 (fresh browser context)
+        ctx3 = await b.new_context(viewport={"width": 1366, "height": 768})
+        pg5 = await ctx3.new_page()
+        await pg5.goto(BASE + "index.html")
+        await pg5.wait_for_function("window.app")
+        await pg5.click("[data-tab=camera]")
+        shown = await pg5.evaluate("document.querySelector('[data-role=sm-speed]').value")
+        check("SpaceMouse: default Speed is 20", await pg5.evaluate("app.spacemouse.settings.speed") == 20 and shown == "20", shown)
+        await ctx3.close()
         # settings: persist after a reload
         await pg.evaluate("app.spacemouse.set({speed: 2.5, rotate: false, dominant: true, invert: [false,true,false,false,false,true], button1: 'top', button2: 'none', raw: true})")
         await pg.evaluate("app.spacemouse._feed(1, [1,0,2,0,3,0])")

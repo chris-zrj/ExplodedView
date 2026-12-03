@@ -4,7 +4,7 @@ import { colorField } from './colorField.js';
 import { numField } from './numField.js';
 import { LINE_TYPES } from '../partModel.js';
 import { THEMES } from '../themes.js';
-import { BUTTON_ACTIONS } from '../spacemouse.js';
+import { BUTTON_ACTIONS, DEFAULT_SPEED, MAX_SPEED, MIN_SPEED } from '../spacemouse.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -235,7 +235,8 @@ export class DisplayPanel {
     sm.addEventListener('raw', showRaw, { signal: this._smAbort.signal });
     fs.append(h('div', { class: 'btn-row' }, btn), status);
     fs.append(h('div', { class: 'note' }, 'First time: click Connect and choose the device. The browser remembers it.'));
-    const speed = numField({ value: st.speed, kind: 'ratio', min: 0.1, max: 5, onCommit: (x) => sm.set({ speed: Math.max(0.1, Math.min(5, /** @type {number} */ (x) || 1)) }) });
+    const speed = numField({ value: st.speed, kind: 'ratio', min: MIN_SPEED, max: MAX_SPEED, step: 1, onCommit: (x) => sm.set({ speed: Math.max(MIN_SPEED, Math.min(MAX_SPEED, /** @type {number} */ (x) || DEFAULT_SPEED)) }) });
+    speed.input.setAttribute('data-role', 'sm-speed');
     fs.append(field('Speed', speed));
     const chk = (label, key, title) => {
       const b = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!st[key], 'data-role': 'sm-' + key }));
@@ -244,6 +245,7 @@ export class DisplayPanel {
     };
     fs.append(h('div', { class: 'btn-row' }, chk('Rotation', 'rotate', 'Turn the model with the cap'), chk('Pan / zoom', 'panzoom', 'Move and zoom with the cap'),
       chk('One axis at a time', 'dominant', 'Only the strongest axis moves')));
+    fs.append(h('div', { class: 'btn-row' }, chk('Ignore mouse wheel while the SpaceMouse moves', 'ignoreWheel', '3DxWare sends wheel events to the browser. They would add jumps to the zoom')));
     const inv = (label, off) => h('div', { class: 'btn-row' }, h('span', { class: 'note' }, label),
       ...['X', 'Y', 'Z'].map((n, i) => {
         const b = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!st.invert[off + i], 'data-role': `sm-inv${off + i}` }));
@@ -259,7 +261,7 @@ export class DisplayPanel {
     fs.append(sel('Button 1', 'button1'), sel('Button 2', 'button2'));
     fs.append(h('div', { class: 'btn-row' }, chk('Show raw values', 'raw', 'Live values of the 6 axes and the buttons, to test a device')), raw);
     fs.append(h('div', { class: 'note' }, 'Push the cap: the model moves that way. Twist or tilt it: the model turns. The pivot is the selected parts, or the model center.'));
-    fs.append(h('div', { class: 'note' }, '3DxWare can also send scroll or zoom to the browser. If the page scrolls or zooms while you use the SpaceMouse, open the 3DxWare settings for Chrome or Edge. Set its buttons and axes to "Disabled", or use the settings here.'));
+    fs.append(h('div', { class: 'note' }, '3DxWare also sends mouse wheel events to the browser. While the cap moves, the app ignores the wheel, so the zoom stays smooth. The normal mouse wheel works when the cap is at rest. If the page still scrolls, set the Chrome or Edge profile in 3DxWare to "Disabled".'));
     return fs;
   }
 

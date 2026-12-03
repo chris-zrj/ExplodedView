@@ -329,15 +329,22 @@ models should work.
   model turns. Push or pull the cap along the depth axis to zoom (perspective
   and orthographic). The pivot is the center of the selected parts, or the model
   center if nothing is selected.
-- Settings (saved in this browser): Speed, Rotation on or off, Pan / zoom on or
-  off, One axis at a time, invert for Move X, Y, Z and Turn X, Y, Z, the actions
-  of button 1 (default Fit) and button 2 (default Iso), and **Show raw values**
-  (the live 6 axis values and the buttons, to test a device).
+- Settings (saved in this browser): Speed (default 20, range 0.1 to 100; speed 1
+  is the slow rate of earlier versions), Rotation on or off, Pan / zoom on or
+  off, One axis at a time, **Ignore mouse wheel while the SpaceMouse moves**
+  (default on), invert for Move X, Y, Z and Turn X, Y, Z, the actions of button 1
+  (default Fit) and button 2 (default Iso), and **Show raw values** (the live 6
+  axis values and the buttons, to test a device). An old saved speed of 1 becomes
+  20 once.
+- The input is smoothed (about 60 ms) and each frame has limits for pan, zoom and
+  turn, so high speeds and late frames do not jump.
 - Camera moves are not undo steps, like the mouse. Motion stops when the window
   loses focus or the page is hidden.
-- 3DxWare can also send scroll or zoom to the browser. If the page scrolls or
-  zooms while you use the SpaceMouse, open the 3DxWare settings for Chrome or
-  Edge. Set its buttons and axes to "Disabled", or use the settings in the app.
+- 3DxWare on Windows also sends mouse wheel events to Chrome and Edge. They would
+  add big zoom steps on top of the SpaceMouse zoom. While the cap moves (and for
+  250 ms after), the app ignores the wheel on the viewer and blocks browser page
+  zoom (Ctrl + wheel). The normal mouse wheel works when the cap is at rest. If
+  the page still scrolls, set the Chrome or Edge profile in 3DxWare to "Disabled".
 
 Trace lines (Display tab): ASME Y14.2 line types (phantom, center, hidden,
 continuous), weight thin 0.35 mm or thick 0.7 mm, dash size. Parts of a line

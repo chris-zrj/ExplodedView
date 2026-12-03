@@ -382,15 +382,6 @@ export class Viewer extends EventTarget {
       cam.position.add(d);
       ctl.target.add(d);
     }
-    if (m.zoom) {
-      if (cam === this.orthoCam) {
-        if (!this.options.fixedScale) { this.orthoCam.zoom = Math.max(1e-4, this.orthoCam.zoom * Math.exp(m.zoom)); cam.updateProjectionMatrix(); }
-      } else {
-        const off = cam.position.clone().sub(ctl.target);
-        const len = Math.min(size * 60, Math.max(size * 0.01, off.length() * Math.exp(-m.zoom)));
-        cam.position.copy(ctl.target).addScaledVector(off.normalize(), len);
-      }
-    }
     const ang = Math.hypot(m.rot[0], m.rot[1], m.rot[2]);
     if (ang > 1e-9) {
       const axis = R.multiplyScalar(m.rot[0]).addScaledVector(U, m.rot[1]).addScaledVector(B, m.rot[2]).normalize();
@@ -399,6 +390,19 @@ export class Viewer extends EventTarget {
       cam.position.sub(pivot).applyQuaternion(q).add(pivot);
       ctl.target.sub(pivot).applyQuaternion(q).add(pivot);
       this._setUp(cam.up.clone().applyQuaternion(q).normalize());
+    }
+    if (m.zoom) {
+      if (cam === this.orthoCam) {
+        if (!this.options.fixedScale) { this.orthoCam.zoom = Math.max(1e-4, this.orthoCam.zoom * Math.exp(m.zoom)); cam.updateProjectionMatrix(); }
+      } else {
+        // Dolly along the new view direction toward the target. Outside the distance range only
+        // moves toward the range are allowed (no snap).
+        const off = cam.position.clone().sub(ctl.target);
+        const cur = off.length(), lo = size * 0.01, hi = size * 60;
+        let len = cur * Math.exp(-m.zoom);
+        len = cur > hi ? Math.min(cur, len) : cur < lo ? Math.max(cur, len) : Math.min(hi, Math.max(lo, len));
+        if (cur > 1e-12) cam.position.copy(ctl.target).addScaledVector(off.divideScalar(cur), len);
+      }
     }
     ctl.update();
     this.requestRender();

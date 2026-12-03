@@ -8,8 +8,10 @@ export const FILTERS = [
 // Known SpaceMouse Wireless product ids (not required): cable, receiver, universal receiver.
 export const WIRELESS_IDS = [0xc62e, 0xc62f, 0xc652];
 
+export const SETTINGS_VERSION = 2; // 1 (or none): default speed was 1
+export const DEFAULT_SPEED = 20, MAX_SPEED = 100, MIN_SPEED = 0.1;
 export const DEFAULTS = {
-  speed: 1, rotate: true, panzoom: true, dominant: false,
+  version: SETTINGS_VERSION, speed: DEFAULT_SPEED, ignoreWheel: true, rotate: true, panzoom: true, dominant: false,
   invert: [false, false, false, false, false, false], // Move X Y Z, Turn X Y Z
   button1: 'fit', button2: 'iso', raw: false,
 };
@@ -18,6 +20,32 @@ export const FULL_SCALE = 350;
 const DEAD = 0.08;
 // Per second at full push and speed 1: screen heights, log zoom factor, radians.
 const PAN_RATE = 0.9, ZOOM_RATE = 1.8, TURN_RATE = 1.8;
+// Limits per frame, so a high speed or a late frame cannot jump.
+export const MAX_PAN = 0.25, MAX_ZOOM = 0.4, MAX_ROT = 0.35; // screen heights, log factor, radians
+export const MAX_DT = 0.05; // s
+export const SMOOTH_TAU = 0.06; // s, input low-pass time constant
+export const WHEEL_HOLD = 250; // ms after the last non-zero report in which the cap counts as moving
+
+/**
+ * Low-pass filter of the 6 normalized axes (frame-rate independent). Snaps to 0 when both the
+ * filtered value and the target are inside the dead zone.
+ * @param {number[]} prev @param {number[]} target @param {number} dt seconds @param {number} [tau] @param {number} [dead]
+ */
+export function smoothAxes(prev, target, dt, tau = SMOOTH_TAU, dead = DEAD) {
+  const a = 1 - Math.exp(-Math.max(0, dt) / tau);
+  return target.map((t, i) => {
+    const f = prev[i] + (t - prev[i]) * a;
+    return Math.abs(f) <= dead && Math.abs(t) <= dead ? 0 : f;
+  });
+}
+
+/** Saved settings from an older version: the old default speed 1 becomes the new default, once. @param {any} s */
+export function migrateSettings(s) {
+  const o = { ...s };
+  if (o.version === undefined && o.speed === 1) o.speed = DEFAULT_SPEED;
+  o.version = SETTINGS_VERSION;
+  return o;
+}
 
 /** Does the device look like a multi-axis controller? @param {any} d */
 export function matchesFilter(d) {
@@ -84,10 +112,14 @@ export function toMotion(axes, s, dt) {
   if (cfg.dominant) a = dominantAxis(a);
   const k = cfg.speed * dt;
   const z = (x) => x || 0; // no -0
+  const cl = (x, m) => z(Math.max(-m, Math.min(m, x)));
+  const rot = [a[3] * TURN_RATE * k, -a[5] * TURN_RATE * k, a[4] * TURN_RATE * k];
+  const ang = Math.hypot(rot[0], rot[1], rot[2]);
+  const rs = ang > MAX_ROT ? MAX_ROT / ang : 1;
   return {
-    pan: [z(-a[0] * PAN_RATE * k), z(a[2] * PAN_RATE * k)],
-    zoom: z(a[1] * ZOOM_RATE * k),
-    rot: [z(a[3] * TURN_RATE * k), z(-a[5] * TURN_RATE * k), z(a[4] * TURN_RATE * k)],
+    pan: [cl(-a[0] * PAN_RATE * k, MAX_PAN), cl(a[2] * PAN_RATE * k, MAX_PAN)],
+    zoom: cl(a[1] * ZOOM_RATE * k, MAX_ZOOM),
+    rot: rot.map((x) => z(x * rs)),
     active: a.some((x) => x !== 0),
   };
 }
@@ -103,6 +135,8 @@ export class SpaceMouse extends EventTarget {
     /** @type {any} */ this.device = null;
     this.error = '';
     this.axes = [0, 0, 0, 0, 0, 0]; // raw
+    this.smooth = [0, 0, 0, 0, 0, 0]; // filtered, normalized
+    this._lastMove = -1e9; // time of the last report outside the dead zone
     this.buttons = 0;
     this._raf = 0;
     this._last = 0;
@@ -198,8 +232,21 @@ export class SpaceMouse extends EventTarget {
       for (let n = 0; n < 32; n++) if (down & (1 << n)) this.onButton(n + 1);
     }
     this.dispatchEvent(new Event('raw'));
-    if (r.t || r.r) this._start();
+    if (r.t || r.r) {
+      if (this._norm().some((v) => Math.abs(v) > DEAD)) this._lastMove = this._now();
+      this._start();
+    }
   }
+
+  _now() { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
+
+  /** Is the cap moving (or just moved)? Used to ignore the mouse wheel events that 3DxWare sends. */
+  isMoving() {
+    return this._norm().some((v) => Math.abs(v) > DEAD) || this.smooth.some((v) => v !== 0) || this._now() - this._lastMove < WHEEL_HOLD;
+  }
+
+  /** Should the app ignore a mouse wheel event now? */
+  wheelBlocked() { return !!this.settings.ignoreWheel && this.isMoving(); }
 
   _norm() { return this.axes.map((v) => normAxis(v)); }
 
@@ -209,11 +256,13 @@ export class SpaceMouse extends EventTarget {
     this._raf = requestAnimationFrame((t) => this._frame(t));
   }
 
-  _moving() { return toMotion(this._norm(), this.settings, 1).active; }
+  _moving() {
+    return toMotion(this._norm(), this.settings, 1).active || this.smooth.some((v) => v !== 0);
+  }
 
   _frame(t) {
     this._raf = 0;
-    const dt = Math.min(0.1, Math.max(0, (t - this._last) / 1000));
+    const dt = Math.max(0, (t - this._last) / 1000);
     this._last = t;
     this._tick(dt);
     this._start(); // goes on only while an axis is outside the dead zone
@@ -221,7 +270,9 @@ export class SpaceMouse extends EventTarget {
 
   /** Apply one frame of motion. @param {number} dt seconds */
   _tick(dt) {
-    const m = toMotion(this._norm(), this.settings, dt);
+    dt = Math.min(MAX_DT, Math.max(0, dt));
+    this.smooth = smoothAxes(this.smooth, this._norm(), dt);
+    const m = toMotion(this.smooth, this.settings, dt);
     if (m.active) this.onMotion(m, dt);
   }
 
@@ -230,6 +281,7 @@ export class SpaceMouse extends EventTarget {
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = 0;
     this.axes = [0, 0, 0, 0, 0, 0];
+    this.smooth = [0, 0, 0, 0, 0, 0];
     this.buttons = 0;
     this.dispatchEvent(new Event('raw'));
   }
@@ -237,10 +289,10 @@ export class SpaceMouse extends EventTarget {
 
 function loadSettings() {
   try {
-    const s = JSON.parse(localStorage.getItem('sev.spacemouse') || '{}');
-    const o = {};
-    if (Number.isFinite(s.speed) && s.speed > 0) o.speed = Math.min(5, s.speed);
-    for (const k of ['rotate', 'panzoom', 'dominant', 'raw']) if (typeof s[k] === 'boolean') o[k] = s[k];
+    const s = migrateSettings(JSON.parse(localStorage.getItem('sev.spacemouse') || '{}'));
+    const o = { version: SETTINGS_VERSION };
+    if (Number.isFinite(s.speed) && s.speed > 0) o.speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, s.speed));
+    for (const k of ['rotate', 'panzoom', 'dominant', 'raw', 'ignoreWheel']) if (typeof s[k] === 'boolean') o[k] = s[k];
     if (Array.isArray(s.invert) && s.invert.length === 6) o.invert = s.invert.map(Boolean);
     const ok = BUTTON_ACTIONS.map((x) => x[0]);
     for (const k of ['button1', 'button2']) if (ok.includes(s[k])) o[k] = s[k];

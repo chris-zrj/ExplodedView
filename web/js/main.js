@@ -80,6 +80,13 @@ export class App {
       onButton: (n) => this.spaceButton(n),
     });
     this.spacemouse.autoReconnect();
+    // 3DxWare also sends wheel events to the browser. Ignore them while the cap moves.
+    window.addEventListener('wheel', (e) => {
+      if (!this.spacemouse.wheelBlocked()) return;
+      if (e.ctrlKey) e.preventDefault(); // browser page zoom
+      const box = this.viewer.renderer.domElement.parentElement;
+      if (box && box.contains(/** @type {Node} */ (e.target))) { e.preventDefault(); e.stopPropagation(); }
+    }, { capture: true, passive: false });
     this.display = new DisplayPanel($('display'), $('camera'), this);
     this.explodePanel = new ExplodePanel($('explodePanel'), this);
     this.sectionPanel = new SectionPanel($('sectionPanel'), this);

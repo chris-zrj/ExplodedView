@@ -22,7 +22,7 @@ import { autoPlace, placeAuto, branchJunction } from './annotations.js';
 import { PlayRun, playOffset, playValue, playCycle, loadPlaySpeed } from './play.js';
 import { videoSegments, videoLength, videoValueAt } from './videoPlan.js';
 import { estimateVideoBytes, formatBytes } from './videoSize.js';
-import { decodeReport, shapeAxis, dominantAxis, toMotion, normAxis } from './spacemouse.js';
+import { decodeReport, shapeAxis, dominantAxis, toMotion, normAxis, smoothAxes, migrateSettings, DEFAULTS, MAX_PAN, MAX_ZOOM, MAX_ROT, MAX_DT } from './spacemouse.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -1214,16 +1214,46 @@ test('SpaceMouse: dominant axis keeps only the strongest', () => {
   assert(deepEq(dominantAxis([0.2, -0.9, 0.3, 0, 0.5, 0]), [0, -0.9, 0, 0, 0, 0]));
 });
 test('SpaceMouse motion: signs, invert, switches, speed', () => {
-  const m = toMotion([1, 0, 0, 0, 0, 0], {}, 0.1);
+  const m = toMotion([1, 0, 0, 0, 0, 0], { speed: 1 }, 0.1);
   assert(m.pan[0] < 0 && m.pan[1] === 0 && m.zoom === 0, 'push right: camera goes left');
-  assert(toMotion([1, 0, 0, 0, 0, 0], { invert: [true, false, false, false, false, false] }, 0.1).pan[0] > 0, 'invert');
-  assert(toMotion([0, 1, 0, 0, 0, 0], {}, 0.1).zoom > 0 && toMotion([0, 0, 1, 0, 0, 0], {}, 0.1).pan[1] > 0, 'pull = zoom in; push down = camera up');
-  assert(toMotion([0, 0, 0, 1, 0, 0], {}, 0.1).rot[0] > 0, 'turn');
-  assert(!toMotion([0, 0, 0, 1, 1, 1], { rotate: false }, 0.1).active && !toMotion([1, 1, 1, 0, 0, 0], { panzoom: false }, 0.1).active, 'switches');
-  assert(!toMotion([0.03, 0, -0.05, 0, 0, 0.02], {}, 0.1).active, 'dead zone = idle');
+  assert(toMotion([1, 0, 0, 0, 0, 0], { speed: 1, invert: [true, false, false, false, false, false] }, 0.1).pan[0] > 0, 'invert');
+  assert(toMotion([0, 1, 0, 0, 0, 0], { speed: 1 }, 0.1).zoom > 0 && toMotion([0, 0, 1, 0, 0, 0], { speed: 1 }, 0.1).pan[1] > 0, 'pull = zoom in; push down = camera up');
+  assert(toMotion([0, 0, 0, 1, 0, 0], { speed: 1 }, 0.1).rot[0] > 0, 'turn');
+  assert(!toMotion([0, 0, 0, 1, 1, 1], { speed: 1, rotate: false }, 0.1).active && !toMotion([1, 1, 1, 0, 0, 0], { speed: 1, panzoom: false }, 0.1).active, 'switches');
+  assert(!toMotion([0.03, 0, -0.05, 0, 0, 0.02], { speed: 1 }, 0.1).active, 'dead zone = idle');
   near(toMotion([1, 0, 0, 0, 0, 0], { speed: 2 }, 0.1).pan[0], 2 * m.pan[0], 1e-12, 'speed');
-  const d = toMotion([0.5, 0.9, 0, 0, 0, 0], { dominant: true }, 0.1);
+  const d = toMotion([0.5, 0.9, 0, 0, 0, 0], { speed: 1, dominant: true }, 0.1);
   assert(d.pan[0] === 0 && d.zoom > 0, 'dominant');
+});
+
+test('SpaceMouse: default speed is 20, speed 1 keeps the old rates', () => {
+  assert(DEFAULTS.speed === 20);
+  near(toMotion([0.5, 0, 0, 0, 0, 0], { speed: 1 }, 0.01).pan[0], toMotion([0.5, 0, 0, 0, 0, 0], { speed: 20 }, 0.01 / 20).pan[0], 1e-12);
+});
+test('SpaceMouse smoothing: frame-rate independent, decays to zero', () => {
+  const t = [1, 0, -0.5, 0, 0.8, 0];
+  let a = [0, 0, 0, 0, 0, 0], b = a;
+  a = smoothAxes(smoothAxes(a, t, 0.016), t, 0.016);
+  b = smoothAxes(b, t, 0.032);
+  for (let i = 0; i < 6; i++) near(a[i], b[i], 1e-12, 'axis ' + i);
+  assert(a[0] > 0.3 && a[0] < 1, 'rises');
+  let f = [1, 0, -0.5, 0, 0.8, 0];
+  for (let i = 0; i < 60; i++) f = smoothAxes(f, [0, 0, 0, 0, 0, 0], 0.016);
+  assert(f.every((x) => x === 0), 'snaps to zero');
+});
+test('SpaceMouse: per-frame limits hold at speed 100 and dt 50 ms', () => {
+  const m = toMotion([1, 1, 1, 1, 1, 1], { speed: 100 }, MAX_DT);
+  assert(Math.abs(m.pan[0]) <= MAX_PAN + 1e-12 && Math.abs(m.pan[1]) <= MAX_PAN + 1e-12, 'pan');
+  assert(Math.abs(m.zoom) <= MAX_ZOOM + 1e-12, 'zoom');
+  assert(Math.hypot(...m.rot) <= MAX_ROT + 1e-9, 'rot');
+  const w = toMotion([0, 0, 0, 1, 0, 0], { speed: 100 }, MAX_DT);
+  near(w.rot[0], MAX_ROT, 1e-9, 'clamped to the limit, direction kept');
+});
+test('SpaceMouse settings: old default speed 1 becomes 20 once', () => {
+  assert(migrateSettings({ speed: 1 }).speed === 20 && migrateSettings({ speed: 1 }).version === 2, 'old default');
+  assert(migrateSettings({ speed: 3 }).speed === 3 && migrateSettings({ speed: 0.5 }).speed === 0.5, 'others stay');
+  assert(migrateSettings({ speed: 1, version: 2 }).speed === 1, 'chosen after the change: stays');
+  assert(migrateSettings({}).speed === undefined, 'nothing saved');
 });
 
 // ---- report --------------------------------------------------------------------------------
