@@ -37,8 +37,8 @@ import { calloutNum, defaultTemplate, fillTemplate } from './callouts.js';
 
 /**
  * User group. All members move as one unit on the group axis.
- * paint = true: the group color is used for the members in every color mode.
- * @typedef {{id: string, name: string, color: string, paint?: boolean, axis: AxisSpec, offset: number,
+ * color: the group color override for its members (null = none: the members use the scheme).
+ * @typedef {{id: string, name: string, color: string|null, axis: AxisSpec, offset: number,
  *   explodeDir: 'auto'|'+'|'-'|'none'|'dist', explodeDist?: number|null, explodeStep?: number}} Group
  */
 
@@ -60,6 +60,8 @@ import { calloutNum, defaultTemplate, fillTemplate } from './callouts.js';
 
 export const AXIS_COLORS = { x: '#e5484d', y: '#30a46c', z: '#3e63dd', custom: '#8e4ec6' };
 export const DEFAULT_PART_COLOR = '#a7adb5';
+/** Color schemes and their short names (UI and color source text). */
+export const COLOR_SCHEMES = { step: 'STEP', distinct: 'Distinct', axis: 'Axis', single: 'Single' };
 
 /** Deep copy for plain data. @template T @param {T} v @returns {T} */
 export const clone = (v) => (v === null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
@@ -119,9 +121,10 @@ export const defaultGlobals = () => ({
   // Auto explode: extra distance as a part of the model radius (0.25 = a quarter).
   explodeGap: 0.25,
   globalOpacity: 1,
-  colorMode: 'step',
-  // In "By part" mode: parts with the same name get the same color.
-  colorSameName: false,
+  // Color scheme: 'step' | 'distinct' | 'axis' | 'single'. Overrides (highest first): part color, group color, scheme.
+  colorScheme: 'step',
+  // In the Distinct scheme: parts with the same name get the same color.
+  colorSameName: true,
   // Callouts (part labels and notes), sorted by id number. See callouts.js.
   callouts: [],
   // Shuffle seed for the automatic colors (0 = the usual order). Changed by "Shuffle colors".
@@ -416,13 +419,21 @@ export class AssemblyModel extends EventTarget {
     return scale(dir, u.offset + this.explodeOffset(u));
   }
 
-  /** Displayed color (sRGB hex) for the current color mode. @param {Part} p */
+  /** Displayed color (sRGB hex): part color, else group color, else the scheme. @param {Part} p */
   displayColor(p) {
-    if (p.color) return p.color;
-    const mode = this.globals.colorMode;
+    return p.color || this.defaultColor(p);
+  }
+
+  /** The color a part gets without its own color: group color, else the scheme. @param {Part} p */
+  defaultColor(p) {
     const g = p.group ? this.groups.get(p.group) : null;
-    if (g && (g.paint || mode === 'group')) return g.color; // a painted group colors only its members
-    if (mode === 'part') {
+    return (g && g.color) || this.schemeColor(p);
+  }
+
+  /** Color of a part from the color scheme only. @param {Part} p */
+  schemeColor(p) {
+    const scheme = this.globals.colorScheme;
+    if (scheme === 'distinct') {
       // Distinct colors; parts that touch get different ones. Made once (stable while you move parts).
       const same = !!this.globals.colorSameName, seed = this.globals.colorSeed || 0;
       const key = `${same}:${seed}`;
@@ -432,9 +443,8 @@ export class AssemblyModel extends EventTarget {
       }
       return this._partColors.get(p.id) || paletteColor(p.index);
     }
-    if (mode === 'group') return p.stepColor || DEFAULT_PART_COLOR; // parts not in a group keep the STEP color
-    if (mode === 'single') return this.globals.singleColor;
-    if (mode === 'axis') {
+    if (scheme === 'single') return this.globals.singleColor;
+    if (scheme === 'axis') {
       const u = this.unitOf(p);
       const d = this.axisOf(u).dir.map(Math.abs);
       if (d[0] > 0.99999) return AXIS_COLORS.x;
@@ -443,6 +453,20 @@ export class AssemblyModel extends EventTarget {
       return AXIS_COLORS.custom;
     }
     return p.stepColor || DEFAULT_PART_COLOR;
+  }
+
+  /**
+   * Where the color of a part comes from (highest first: part color, group color, scheme).
+   * @param {string|Part} part part id or part
+   * @returns {{kind: 'part'|'group'|'scheme', name: string, label: string}}
+   */
+  colorSource(part) {
+    const p = typeof part === 'string' ? this.partById.get(part) : part;
+    if (p && p.color) return { kind: 'part', name: '', label: 'From: part color' };
+    const g = p && p.group ? this.groups.get(p.group) : null;
+    if (g && g.color) return { kind: 'group', name: g.name, label: `From: group '${g.name}'` };
+    const name = COLOR_SCHEMES[this.globals.colorScheme] || COLOR_SCHEMES.step;
+    return { kind: 'scheme', name, label: `From: scheme (${name})` };
   }
 
   /** Effective opacity of a part (part x global). @param {Part} p */

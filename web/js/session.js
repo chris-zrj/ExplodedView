@@ -1,10 +1,12 @@
 // Session save/load as JSON. Parts match by tree path, then by name.
-import { clone, defaultGlobals, defaultLabel } from './partModel.js';
+import { clone, defaultGlobals, defaultLabel, DEFAULT_PART_COLOR } from './partModel.js';
 import { newCallout, styleFromBox, calloutNum } from './callouts.js';
 
 // Version 2: explode distance/step, plane 'at', traces type, hatch, view frame.
 // Version 3: callouts (globals.callouts) replace part labels (part.label, globals.labels.mode) and notes (globals.notes).
 //   Version 3 files also write the old fields, so a version 2 app still shows most labels.
+//   Version 3: colors are one scheme (globals.colorScheme) plus overrides (part color, group color).
+//   Version 3 files also write the old globals.colorMode and group.paint, so a version 2 app shows the same colors.
 // Rules: unknown keys are ignored, missing keys get defaults (older and newer files both load).
 export const SESSION_VERSION = 3;
 
@@ -26,6 +28,7 @@ export function serializeSession(model, view = {}) {
   const old = oldLabelFields(model);
   globals.labels.mode = globals.labels.show === false ? 'off' : 'marked';
   globals.notes = old.notes;
+  globals.colorMode = oldColorMode(globals.colorScheme);
   return {
     app: 'step-explode-viewer',
     version: SESSION_VERSION,
@@ -33,7 +36,7 @@ export function serializeSession(model, view = {}) {
     units: model.units,
     partCount: model.parts.length,
     globals,
-    groups: [...model.groups.values()].map(clone),
+    groups: [...model.groups.values()].map(oldGroupFields),
     parts: model.parts.map((p) => ({
       treePath: p.treePath,
       srcName: p.srcName,
@@ -55,6 +58,40 @@ export function serializeSession(model, view = {}) {
     camera: view.camera ? clone(view.camera) : null,
     bookmarks: view.bookmarks ? clone(view.bookmarks) : [],
   };
+}
+
+/** Version 2 color mode for a scheme (written for old readers). @param {string} scheme */
+export function oldColorMode(scheme) {
+  return scheme === 'distinct' ? 'part' : scheme || 'step';
+}
+
+/** Scheme for a version 1/2 color mode. 'By part' is Distinct; 'By group' is STEP plus group overrides. @param {string} mode */
+export function schemeFromMode(mode) {
+  return mode === 'part' ? 'distinct' : mode === 'axis' || mode === 'single' ? mode : 'step';
+}
+
+/**
+ * A group for the session: version 2 readers need a color string and the paint flag (paint = has a color override).
+ * @param {import('./partModel.js').Group} g
+ */
+function oldGroupFields(g) {
+  const o = /** @type {any} */ (clone(g));
+  o.paint = !!g.color;
+  o.color = g.color || DEFAULT_PART_COLOR;
+  return o;
+}
+
+/**
+ * The group color override from a saved group.
+ * Version 3 (with a colorScheme): the paint flag tells if the color is an override.
+ * Version 1/2: a painted group kept its color in every mode; in the "By group" mode every group did.
+ * @param {any} grp saved group @param {any} g saved globals
+ * @returns {string|null}
+ */
+export function groupColorFrom(grp, g) {
+  const color = typeof grp.color === 'string' ? grp.color : null;
+  if ('colorScheme' in g) return !('paint' in grp) || grp.paint ? color : null;
+  return grp.paint || g.colorMode === 'group' ? color : null;
 }
 
 const PART_KEYS = ['name', 'axis', 'offset', 'color', 'opacity', 'visible', 'group', 'explodeDir', 'explodeDist', 'explodeStep', 'cut', 'trace', 'hatch'];
@@ -138,11 +175,14 @@ export function sessionToChanges(model, json) {
   const changes = [];
   // Remove current groups, then add the saved ones.
   for (const id of model.groups.keys()) changes.push({ kind: 'groupObj', id, key: '*', value: null });
-  for (const g of json.groups || []) {
-    if (g && g.id) changes.push({ kind: 'groupObj', id: g.id, key: '*', value: g });
+  const g = json.globals || {};
+  for (const grp of json.groups || []) {
+    if (!grp || !grp.id) continue;
+    const value = { ...grp, color: groupColorFrom(grp, g) };
+    delete value.paint; // version 2 field (written for old readers only)
+    changes.push({ kind: 'groupObj', id: grp.id, key: '*', value });
   }
   // Settings: unknown keys are ignored; missing sub-keys (older files) get the defaults.
-  const g = json.globals || {};
   const def = defaultGlobals();
   for (const k of Object.keys(def)) {
     if (!(k in g) || k === 'callouts') continue;
@@ -152,6 +192,11 @@ export function sessionToChanges(model, json) {
       v.box = styleFromBox(v.box);
     }
     changes.push({ kind: 'global', id: '', key: k, value: v });
+  }
+  if (!('colorScheme' in g)) {
+    // Version 1/2: colorMode to the scheme. "Same name, same color" was off by default then.
+    changes.push({ kind: 'global', id: '', key: 'colorScheme', value: schemeFromMode(g.colorMode) });
+    if (!('colorSameName' in g)) changes.push({ kind: 'global', id: '', key: 'colorSameName', value: false });
   }
 
   // Match: exact tree path first, then the n-th part with the same source name.

@@ -294,7 +294,7 @@ test('session JSON round trip', () => {
     { kind: 'part', id: a.parts[3].id, key: 'visible', value: false },
     { kind: 'groupObj', id: 'g1', key: '*', value: { id: 'g1', name: 'Pins', color: '#00aaff', axis: { mode: 'y', dir: [0, 0, 1], origin: null, flip: false }, offset: 7, explodeDir: '+' } },
     { kind: 'part', id: a.parts[1].id, key: 'group', value: 'g1' },
-    { kind: 'global', id: '', key: 'colorMode', value: 'group' },
+    { kind: 'global', id: '', key: 'colorScheme', value: 'axis' },
     { kind: 'global', id: '', key: 'explode', value: 0.4 },
     { kind: 'calloutObj', id: 'c1', key: '*', value: newCallout('c1', [a.parts[0].id], { text: 'Custom', off: [12, -30], size: 18, targets: [{ part: a.parts[0].id, anchor: [1, 2, 3] }] }) },
     { kind: 'calloutObj', id: 'c2', key: '*', value: newCallout('c2', [a.parts[1].id, a.parts[2].id], { style: 'balloon', leader: 'branch', over: { text: '#ff0000' } }) },
@@ -379,25 +379,107 @@ test('hex color input', () => {
   assert(parseHex(' 0a0B0c ') === '#0a0b0c');
   assert(parseHex('#ff88') === null && parseHex('red') === null && parseHex('') === null);
 });
-test('painted group colors only its members, in any color mode', () => {
+const GROUP = (id, color) => ({ id, name: id === 'g1' ? 'Fasteners' : 'Other', color, axis: { mode: 'z', dir: [0, 0, 1], origin: null, flip: false }, offset: 0, explodeDir: 'auto' });
+test('group color colors only its members, in every scheme; part color wins', () => {
   const m = makeModel();
   const [a, b] = [byName(m, 'pin'), byName(m, 'pin (2)')];
   const other = byName(m, 'plate');
   const before = m.displayColor(other);
   m.apply([
-    { kind: 'groupObj', id: 'g1', key: '*', value: { id: 'g1', name: 'G', color: '#ffcc00', paint: true, axis: { mode: 'z', dir: [0, 0, 1], origin: null, flip: false }, offset: 0, explodeDir: 'auto' } },
+    { kind: 'groupObj', id: 'g1', key: '*', value: GROUP('g1', '#ffcc00') },
     { kind: 'part', id: a.id, key: 'group', value: 'g1' }, { kind: 'part', id: b.id, key: 'group', value: 'g1' },
   ]);
-  for (const mode of ['step', 'part', 'axis', 'single', 'group']) {
-    m.apply([{ kind: 'global', id: '', key: 'colorMode', value: mode }]);
-    assert(m.displayColor(a) === '#ffcc00' && m.displayColor(b) === '#ffcc00', mode);
+  for (const scheme of ['step', 'distinct', 'axis', 'single']) {
+    m.apply([{ kind: 'global', id: '', key: 'colorScheme', value: scheme }]);
+    assert(m.displayColor(a) === '#ffcc00' && m.displayColor(b) === '#ffcc00', scheme);
   }
-  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'step' }]);
+  m.apply([{ kind: 'global', id: '', key: 'colorScheme', value: 'step' }]);
   assert(m.displayColor(other) === before, 'other part changed');
-  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'group' }]);
-  assert(m.displayColor(other) === before, 'ungrouped part should keep its STEP color in By group');
   m.apply([{ kind: 'part', id: a.id, key: 'color', value: '#112233' }]);
   assert(m.displayColor(a) === '#112233', 'part color wins');
+  assert(m.defaultColor(a) === '#ffcc00', 'default color = group color');
+  m.apply([{ kind: 'group', id: 'g1', key: 'color', value: null }]);
+  assert(m.displayColor(b) === m.schemeColor(b) && m.defaultColor(a) === m.schemeColor(a), 'group without color: scheme');
+});
+test('color source: part color, then group color, then scheme (labels)', () => {
+  const m = makeModel();
+  const [a, b, c] = [byName(m, 'pin'), byName(m, 'pin (2)'), byName(m, 'plate')];
+  m.apply([
+    { kind: 'groupObj', id: 'g1', key: '*', value: GROUP('g1', '#ffcc00') },
+    { kind: 'part', id: a.id, key: 'group', value: 'g1' }, { kind: 'part', id: b.id, key: 'group', value: 'g1' },
+    { kind: 'part', id: a.id, key: 'color', value: '#112233' },
+    { kind: 'global', id: '', key: 'colorScheme', value: 'distinct' },
+  ]);
+  const sa = m.colorSource(a.id), sb = m.colorSource(b.id), sc = m.colorSource(c);
+  assert(sa.kind === 'part' && sa.label === 'From: part color', JSON.stringify(sa));
+  assert(sb.kind === 'group' && sb.name === 'Fasteners' && sb.label === "From: group 'Fasteners'", JSON.stringify(sb));
+  assert(sc.kind === 'scheme' && sc.label === 'From: scheme (Distinct)', JSON.stringify(sc));
+  m.apply([{ kind: 'group', id: 'g1', key: 'color', value: null }, { kind: 'global', id: '', key: 'colorScheme', value: 'step' }]);
+  assert(m.colorSource(b.id).label === 'From: scheme (STEP)', m.colorSource(b.id).label);
+  m.apply([{ kind: 'part', id: a.id, key: 'color', value: null }]);
+  assert(m.colorSource(a.id).kind === 'scheme');
+});
+
+// Version 2 session of the test model: colorMode, groups with paint. g1 (pins) and g2 (block).
+function v2ColorSession(mode, paint1, paint2, extra = {}) {
+  const a = makeModel();
+  const json = JSON.parse(JSON.stringify(serializeSession(a)));
+  json.version = 2;
+  delete json.globals.colorScheme;
+  delete json.globals.colorSameName;
+  json.globals.colorMode = mode;
+  Object.assign(json.globals, extra);
+  json.groups = [{ ...GROUP('g1', '#ffcc00'), paint: paint1 }, { ...GROUP('g2', '#00aa44'), paint: paint2 }];
+  for (const p of json.parts) p.group = p.name.startsWith('pin') ? 'g1' : p.name === 'block' ? 'g2' : null;
+  return json;
+}
+const loadSession = (json) => { const m = makeModel(); m.apply(sessionToChanges(m, json).changes); return m; };
+test('color migration: By group -> STEP + every group color is an override', () => {
+  const m = loadSession(v2ColorSession('group', false, true));
+  assert(m.globals.colorScheme === 'step', m.globals.colorScheme);
+  assert(m.groups.get('g1').color === '#ffcc00' && m.groups.get('g2').color === '#00aa44', 'group colors');
+  assert(!('paint' in m.groups.get('g1')), 'paint flag kept');
+  assert(m.displayColor(byName(m, 'pin')) === '#ffcc00' && m.displayColor(byName(m, 'block')) === '#00aa44');
+  const plate = byName(m, 'plate');
+  assert(m.displayColor(plate) === plate.stepColor && m.colorSource(plate).label === 'From: scheme (STEP)', 'ungrouped part keeps the STEP color');
+});
+test('color migration: paint true keeps the group color, paint false loses it', () => {
+  for (const mode of ['step', 'part', 'axis', 'single']) {
+    const m = loadSession(v2ColorSession(mode, true, false));
+    assert(m.groups.get('g1').color === '#ffcc00' && m.groups.get('g2').color === null, mode);
+    assert(m.displayColor(byName(m, 'pin (2)')) === '#ffcc00', mode + ' painted');
+    const blk = byName(m, 'block');
+    assert(m.displayColor(blk) === m.schemeColor(blk) && m.colorSource(blk).kind === 'scheme', mode + ' unpainted');
+  }
+});
+test('color migration: By part -> Distinct, same name off unless saved', () => {
+  let m = loadSession(v2ColorSession('part', false, false));
+  assert(m.globals.colorScheme === 'distinct' && m.globals.colorSameName === false, 'distinct, same name off');
+  const plate = byName(m, 'plate');
+  for (const n of ['pin', 'pin (2)', 'block']) assert(m.displayColor(byName(m, n)) !== m.displayColor(plate), n);
+  m = loadSession(v2ColorSession('part', false, false, { colorSameName: true }));
+  assert(m.globals.colorSameName === true && m.displayColor(byName(m, 'pin')) === m.displayColor(byName(m, 'pin (2)')), 'same name kept');
+  for (const [mode, scheme] of [['step', 'step'], ['axis', 'axis'], ['single', 'single'], [undefined, 'step']]) {
+    assert(loadSession(v2ColorSession(mode, false, false)).globals.colorScheme === scheme, String(mode));
+  }
+});
+test('color session v3: writes old colorMode and paint; round trip keeps overrides', () => {
+  const a = makeModel();
+  a.apply([
+    { kind: 'groupObj', id: 'g1', key: '*', value: GROUP('g1', '#ffcc00') },
+    { kind: 'groupObj', id: 'g2', key: '*', value: GROUP('g2', null) },
+    { kind: 'part', id: byName(a, 'pin').id, key: 'group', value: 'g1' },
+    { kind: 'part', id: byName(a, 'block').id, key: 'group', value: 'g2' },
+    { kind: 'global', id: '', key: 'colorScheme', value: 'distinct' },
+  ]);
+  const json = JSON.parse(JSON.stringify(serializeSession(a)));
+  assert(json.globals.colorMode === 'part' && json.globals.colorScheme === 'distinct', 'old colorMode');
+  const [g1, g2] = json.groups;
+  assert(g1.paint === true && g1.color === '#ffcc00' && g2.paint === false && typeof g2.color === 'string', 'old paint/color');
+  const b = loadSession(json);
+  assert(b.groups.get('g1').color === '#ffcc00' && b.groups.get('g2').color === null, 'overrides');
+  assert(a.parts.every((p, i) => a.displayColor(p) === b.displayColor(b.parts[i])), 'same colors');
+  assert(deepEq(serializeSession(a), serializeSession(b)), 'round trip');
 });
 
 // ---- labels and reset session -----------------------------------------------------------------
@@ -643,9 +725,9 @@ test('auto color avoids the colors of nearby parts and the current color', () =>
   assert(deltaE(c, DISTINCT[0]) > 25 && deltaE(c, DISTINCT[1]) > 25, c);
   assert(bestColor([], DISTINCT[0]) !== DISTINCT[0], 'must change away from the current color');
 });
-test('By part mode: touching parts get different colors', () => {
+test('Distinct scheme: touching parts get different colors', () => {
   const m = makeModel();
-  m.apply([{ kind: 'global', id: '', key: 'colorMode', value: 'part' }]);
+  m.apply([{ kind: 'global', id: '', key: 'colorScheme', value: 'distinct' }, { kind: 'global', id: '', key: 'colorSameName', value: false }]);
   // pins stand on the plate; the block touches the plate
   const plate = byName(m, 'plate');
   for (const n of ['pin', 'pin (2)', 'block']) assert(m.displayColor(byName(m, n)) !== m.displayColor(plate), n);
