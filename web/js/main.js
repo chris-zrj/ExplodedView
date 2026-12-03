@@ -15,6 +15,8 @@ import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
 import { SectionPanel } from './ui/sectionPanel.js';
 import { CalloutPanel } from './ui/calloutPanel.js';
+import { BomPanel } from './ui/bomPanel.js';
+import { normalizeBom, renumber } from './bom.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, calloutNum } from './callouts.js';
 import { CapturePanel } from './ui/capturePanel.js';
 import { SessionPanel } from './ui/sessionPanel.js';
@@ -67,6 +69,7 @@ export class App {
     this.display = new DisplayPanel($('display'), $('camera'), this);
     this.sectionPanel = new SectionPanel($('sectionPanel'), this);
     this.calloutPanel = new CalloutPanel($('calloutPanel'), this);
+    this.bomPanel = new BomPanel($('bomPanel'), this);
     this.capture = new CapturePanel($('capture'), this);
     this.sessionPanel = new SessionPanel($('session'), this);
     this.groupList = new GroupList($('groupList'), this);
@@ -287,7 +290,7 @@ export class App {
 
   /** @param {Change[]} changes */
   _modelChanged(changes) {
-    const onlyCallouts = changes.every((c) => c.kind === 'callout' || c.kind === 'calloutObj' || (c.kind === 'global' && (c.key === 'callouts' || c.key === 'labels')));
+    const onlyCallouts = changes.every((c) => c.kind === 'callout' || c.kind === 'calloutObj' || (c.kind === 'global' && (c.key === 'callouts' || c.key === 'labels' || c.key === 'bom')));
     const global = changes.some((c) => c.kind !== 'part');
     if (changes.some((c) => c.kind === 'calloutObj' || c.key === 'callouts')) this._pruneCalloutSel();
     if (onlyCallouts) {
@@ -326,6 +329,7 @@ export class App {
     else if (tab === 'view') this.display.render();
     else if (tab === 'section') this.sectionPanel.render();
     else if (tab === 'callouts') this.calloutPanel.render();
+    else if (tab === 'bom') this.bomPanel.render();
     this.groupList.render();
   }
 
@@ -783,6 +787,31 @@ export class App {
     this.status(`${groups.length} callout${groups.length > 1 ? 's' : ''} added.`);
   }
 
+  /** Change BOM settings as one undo step. @param {string} label @param {Partial<import('./bom.js').BomSettings>} patch */
+  setBom(label, patch) {
+    const m = this.model;
+    if (m) this.change(label, [{ kind: 'global', id: '', key: 'bom', value: normalizeBom({ ...m.globals.bom, ...patch }) }]);
+  }
+
+  /** Item numbers 1..n in the table order (other overrides stay). */
+  renumberBom() {
+    const m = this.model;
+    if (!m) return;
+    this.setBom('Renumber BOM', renumber(m.globals.bom, m.bomItems()));
+  }
+
+  /** One balloon per BOM item (items that have a balloon already get no new one). */
+  balloonAllItems() {
+    const m = this.model;
+    if (!m) return;
+    const has = new Set((m.globals.callouts || []).filter((c) => c.style === 'balloon').flatMap((c) => c.targets.map((t) => t.part)));
+    const groups = this._byItem(m.parts.map((p) => p.id)).filter((g) => !g.some((id) => has.has(id)));
+    if (!groups.length) { this.status('Every item has a balloon.'); return; }
+    const newIds = this._newCalloutIds(groups.length);
+    this.addCallouts('Balloon all items', groups.map((g, i) => newCallout(newIds[i], g, { style: 'balloon' })));
+    this.status(`${groups.length} balloon${groups.length > 1 ? 's' : ''} added.`);
+  }
+
   /** @param {string[]} ids */
   deleteCallouts(ids) {
     const m = this.model;
@@ -873,6 +902,7 @@ export class App {
     if (!m) return false;
     const hit = this.annotations.hit(e.clientX, e.clientY);
     if (!hit) return false;
+    if (hit.kind === 'bom') return this._bomDown(e, hit.box);
     const it = hit.item;
     const id = it.id;
     const c0 = clone(m.calloutById(id));
@@ -932,13 +962,44 @@ export class App {
     return true;
   }
 
+  /** Drag the BOM table in the view (one undo step). @param {PointerEvent} e @param {{x: number, y: number}} box */
+  _bomDown(e, box) {
+    const m = /** @type {AssemblyModel} */ (this.model);
+    const before = [{ kind: /** @type {const} */ ('global'), id: '', key: 'bom', value: clone(m.globals.bom) }];
+    const el = this.viewer.renderer.domElement;
+    el.setPointerCapture(e.pointerId);
+    const { w: W, h: H } = this.annotations.size();
+    let moved = false;
+    const move = (/** @type {PointerEvent} */ ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      moved = true;
+      m.apply([{ kind: 'global', id: '', key: 'bom', value: { ...clone(m.globals.bom), pos: [(box.x + dx) / W, (box.y + dy) / H] } }]);
+    };
+    const up = (/** @type {PointerEvent} */ ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      if (!moved) return;
+      if (ev.type === 'pointercancel') { m.apply(before); return; }
+      this.stack.push(new SetPropsCommand(m, 'Move BOM table', [{ kind: 'global', id: '', key: 'bom', value: clone(m.globals.bom) }], before));
+      this._schedulePanels();
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    return true;
+  }
+
   _wireCalloutEditing() {
     const el = this.viewer.renderer.domElement;
     // Cursor: move over callouts, crosshair over anchor handles.
     el.addEventListener('pointermove', (e) => {
       if (e.buttons) return;
-      const hit = this.model && this.annotations.items.length ? this.annotations.hit(e.clientX, e.clientY) : null;
-      el.style.cursor = hit ? (hit.kind === 'label' ? 'move' : 'crosshair') : '';
+      const hit = this.model && (this.annotations.items.length || this.annotations.bomBox) ? this.annotations.hit(e.clientX, e.clientY) : null;
+      el.style.cursor = hit ? (hit.kind === 'anchor' ? 'crosshair' : 'move') : '';
     });
     // Double-click a callout: edit its text with all text selected.
     el.addEventListener('dblclick', (e) => {

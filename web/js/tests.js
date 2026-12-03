@@ -16,6 +16,8 @@ import { DISTINCT, deltaE, bestColor, distinctColors } from './colors.js';
 import { weldedNormals } from './edges.js';
 import { parseExpr, mmPerUnit } from './expr.js';
 import { numField, setLengthUnit, setNudgeMm, getNudgeMm } from './ui/numField.js';
+import { bomItems, setOverride, renumber, defaultBom, normalizeBom } from './bom.js';
+import { autoPlace, placeAuto } from './annotations.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -460,7 +462,7 @@ test('callout: default text, placeholders and BOM item numbers', () => {
   assert(m.calloutText(newCallout('c1', ids, { text: 'Item {item}: {qty} x {name}{desc}' })) === 'Item 2: 4 x bolt_M10×90', 'template');
   assert(m.calloutText(newCallout('c1', [m.parts[0].id, ids[0]])) === 'plate, bolt_M10×90', 'mixed names');
   assert(m.calloutText(newCallout('c1', [], { text: 'Free {x}' })) === 'Free {x}', 'unknown placeholder stays');
-  assert(deepEq(m.bomInfo('bolt_M10×90'), { item: 2, desc: '' }));
+  assert(deepEq(m.bomInfo('bolt_M10×90'), { item: 2, desc: '', pn: 'bolt_M10×90', qty: 4 }));
 });
 test('callout: create, edit, delete are undoable; list stays in id order', () => {
   const m = boltModel();
@@ -554,6 +556,107 @@ test('session v3: callouts round trip; v2 fields written for old readers', () =>
   b.apply(sessionToChanges(b, json).changes);
   assert(deepEq(serializeSession(a), serializeSession(b)), 'round trip');
   assert(deepEq(b.globals.callouts, a.globals.callouts));
+});
+// ---- BOM ------------------------------------------------------------------------------------
+/** Same parts as samples/sample_assembly.step (19 parts, 7 source names), in the same order. */
+function sampleLikeModel() {
+  const m = (name, mesh) => ({ name, color: null, position: mesh.position, normal: null, index: mesh.index, brepFaces: [] });
+  const names = ['base_plate', 'top_plate', 'spacer_tube', 'spacer_tube', 'spacer_tube', 'spacer_tube'];
+  for (let i = 0; i < 4; i++) names.push('bolt_M10x90', 'washer_M10', 'nut_M10');
+  names.push('shaft');
+  const meshes = names.map((n, i) => m(n, box(10, 10, 10, [i * 20, 0, 0])));
+  return buildModel({ meshes, root: { name: '', meshes: names.map((n, i) => i), children: [] } }, { fileName: 'sample_assembly.step', units: 'mm' });
+}
+const bomRows = (m) => m.bomItems().map((it) => [it.no, it.pn, it.qty].join(':')).join(' ');
+
+test('BOM: items by source name in tree order, qty = number of copies (sample numbers)', () => {
+  const m = sampleLikeModel();
+  assert(m.parts.length === 19, 'parts ' + m.parts.length);
+  assert(bomRows(m) === '1:base_plate:1 2:top_plate:1 3:spacer_tube:4 4:bolt_M10x90:4 5:washer_M10:4 6:nut_M10:4 7:shaft:1', bomRows(m));
+  const it = m.bomItems()[3];
+  assert(it.ids.length === 4 && it.desc === '' && it.auto.no === 4 && Object.keys(it.over).length === 0);
+  assert(m.bomInfo('nut_M10').item === 6 && m.bomInfo('nut_M10').qty === 4);
+});
+test('BOM: qty counts all parts, or visible parts only', () => {
+  const m = sampleLikeModel();
+  const hide = m.parts.filter((p) => p.srcName === 'bolt_M10x90').slice(0, 3).map((p) => ({ kind: 'part', id: p.id, key: 'visible', value: false }));
+  m.apply(hide);
+  assert(m.bomItems()[3].qty === 4, 'all parts by default');
+  m.apply([{ kind: 'global', id: '', key: 'bom', value: { ...m.globals.bom, visibleOnly: true } }]);
+  assert(m.bomItems()[3].qty === 1 && m.bomItems()[2].qty === 4, bomRows(m));
+});
+test('BOM: overrides, auto, undo, and {item} {desc} in callouts', () => {
+  const m = sampleLikeModel();
+  const st = new CommandStack();
+  const set = (src, k, v) => st.execute(new SetPropsCommand(m, 'bom', [{ kind: 'global', id: '', key: 'bom', value: setOverride(m.globals.bom, src, k, v) }]));
+  set('bolt_M10x90', 'pn', 'DIN 931');
+  set('bolt_M10x90', 'desc', 'Hex bolt');
+  set('bolt_M10x90', 'qty', '8');
+  set('shaft', 'no', '2');
+  const bolt = m.bomItems().find((x) => x.src === 'bolt_M10x90');
+  assert(bolt.pn === 'DIN 931' && bolt.desc === 'Hex bolt' && bolt.qty === 8 && bolt.auto.qty === 4 && bolt.auto.pn === 'bolt_M10x90');
+  assert(bomRows(m).startsWith('1:base_plate:1 2:top_plate:1 2:shaft:1 3:spacer_tube'), 'sorted by item no, ties keep tree order: ' + bomRows(m));
+  const ids = m.parts.filter((p) => p.srcName === 'bolt_M10x90').map((p) => p.id);
+  const c = newCallout('c1', ids, { text: '{item}|{qty}|{desc}' });
+  assert(m.calloutText(c) === '4|4|Hex bolt', m.calloutText(c) + ' ({qty} stays the number of target parts)');
+  assert(m.calloutText(newCallout('c2', [m.parts[18].id], { style: 'balloon' })) === '2', 'balloon shows the override');
+  set('bolt_M10x90', 'desc', '');
+  assert(m.bomItems().find((x) => x.src === 'bolt_M10x90').desc === '', 'empty value = automatic');
+  st.undo(); st.undo();
+  const b2 = m.bomItems().find((x) => x.src === 'bolt_M10x90');
+  assert(b2.desc === 'Hex bolt' && b2.qty === 8 && m.bomItems().find((x) => x.src === 'shaft').no === 7, 'undo');
+  st.undo(); st.undo(); st.undo(); st.undo();
+  assert(bomRows(m) === '1:base_plate:1 2:top_plate:1 3:spacer_tube:4 4:bolt_M10x90:4 5:washer_M10:4 6:nut_M10:4 7:shaft:1', 'undo all = automatic');
+});
+test('BOM: Renumber gives 1..n in table order and keeps the other overrides', () => {
+  const m = sampleLikeModel();
+  let b = setOverride(m.globals.bom, 'shaft', 'no', 2);
+  b = setOverride(b, 'shaft', 'pn', 'SH-1');
+  b = setOverride(b, 'nut_M10', 'no', 'A');
+  m.apply([{ kind: 'global', id: '', key: 'bom', value: b }]);
+  assert(bomRows(m).includes('A:nut_M10:4'), 'text numbers sort last');
+  m.apply([{ kind: 'global', id: '', key: 'bom', value: renumber(m.globals.bom, m.bomItems()) }]);
+  assert(bomRows(m) === '1:base_plate:1 2:top_plate:1 3:SH-1:1 4:spacer_tube:4 5:bolt_M10x90:4 6:washer_M10:4 7:nut_M10:4', bomRows(m));
+  assert(m.bomItems().find((x) => x.src === 'shaft').pn === 'SH-1', 'other overrides stay');
+});
+test('BOM: session round trip; old sessions get the defaults', () => {
+  const a = sampleLikeModel();
+  let b = setOverride(a.globals.bom, 'shaft', 'desc', 'Main shaft');
+  b = { ...b, show: true, pos: [0.25, 0.5], title: 'PARTS', cols: ['no', 'pn', 'qty'], visibleOnly: true };
+  a.apply([{ kind: 'global', id: '', key: 'bom', value: b }]);
+  const json = JSON.parse(JSON.stringify(serializeSession(a)));
+  assert(deepEq(json.globals.bom, b), 'saved');
+  const c = sampleLikeModel();
+  c.apply(sessionToChanges(c, json).changes);
+  assert(deepEq(c.globals.bom, b), 'loaded');
+  delete json.globals.bom;
+  c.apply(sessionToChanges(c, json).changes);
+  assert(deepEq(c.globals.bom, defaultBom()), 'missing bom = defaults (automatic, table hidden)');
+  assert(deepEq(normalizeBom({ show: 1, cols: ['qty', 'x'] }).cols, ['qty']), 'normalize');
+});
+test('automatic callout place: box outside the model rectangle, deterministic', () => {
+  const r = { x0: 300, y0: 200, x1: 700, y1: 500 };
+  for (const [gx, gy] of [[500, 350], [320, 300], [690, 480], [500, 210], [400, 360]]) {
+    const [cx, cy] = autoPlace(r, gx, gy, 60, 20, 1000, 700);
+    const box = { x: cx - 30, y: cy - 10, w: 60, h: 20 };
+    assert(!boxesOverlap(box, { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 }), `inside the model at ${gx},${gy}: ${cx},${cy}`);
+    assert(deepEq(autoPlace(r, gx, gy, 60, 20, 1000, 700), [cx, cy]), 'deterministic');
+  }
+});
+test('placeAuto: free places around the model, user boxes stay, deterministic, tight view falls back', () => {
+  const r = { x0: 300, y0: 200, x1: 700, y1: 500 };
+  const items = Array.from({ length: 12 }, (_, i) => ({ gx: 320 + i * 30, gy: 250 + (i % 3) * 80, w: 90, h: 20 }));
+  const fixed = [{ x: 100, y: 100, w: 90, h: 20 }];
+  const a = placeAuto(r, items, fixed, 1000, 700);
+  assert(!a.failed && deepEq(a, placeAuto(r, items, fixed, 1000, 700)), 'deterministic');
+  const boxes = a.pos.map((p, i) => ({ x: p[0], y: p[1], w: 90, h: 20 }));
+  const R = { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 };
+  for (let i = 0; i < boxes.length; i++) {
+    assert(!boxesOverlap(boxes[i], R) && !boxesOverlap(boxes[i], fixed[0]), 'clear of model and user box ' + i);
+    assert(boxes[i].x >= 0 && boxes[i].y >= 0 && boxes[i].x + 90 <= 1000 && boxes[i].y + 20 <= 700, 'inside the view');
+    for (let j = i + 1; j < boxes.length; j++) assert(!boxesOverlap(boxes[i], boxes[j]), `overlap ${i} ${j}`);
+  }
+  assert(placeAuto({ x0: 5, y0: 5, x1: 995, y1: 695 }, items, [], 1000, 700).failed, 'no room: failed flag');
 });
 test('callout snap, align and distribute', () => {
   const s1 = snapBox(13, 21, { xs: [], ys: [] }, 8);

@@ -378,6 +378,62 @@ async def main():
               v2[0] == 2 and v2[1] == "Old shaft|Old note" and v2[2] == "[30,-20]" and v2[3] == 14 and v2[4] == 2 and v2[5] == "[0.2,0.2]" and v2[6] == 2 and v2[7] == 1, v2)
         await pg.evaluate("app.showTab('part')")
 
+        # --- BOM: tab, overrides, balloons with item numbers, table in the view (drag, screenshot), automatic callout places
+        u0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.viewer.setView('iso'); app.showTab('bom')")
+        await pg.wait_for_timeout(200)
+        rows = await pg.evaluate("[...document.querySelectorAll('#bomPanel tr[data-src]')].map(r => [r.dataset.src, r.querySelector('[data-key=qty]').value, r.querySelector('[data-key=no]').value].join(':'))")
+        check("BOM tab: 7 items (one per source name) with the real quantities of the sample",
+              rows == ["base_plate:1:1", "top_plate:1:2", "spacer_tube:4:3", "bolt_M10x90:4:4", "washer_M10:4:5", "nut_M10:4:6", "shaft:1:7"], rows)
+        row = "#bomPanel tr[data-src='bolt_M10x90']"
+        await pg.fill(row + " [data-key=no]", "12"); await pg.press(row + " [data-key=no]", "Enter")
+        await pg.wait_for_timeout(200)
+        await pg.fill(row + " [data-key=desc]", "Hex bolt"); await pg.press(row + " [data-key=desc]", "Enter")
+        await pg.wait_for_timeout(100)
+        ov = await pg.evaluate("""() => { const i = app.model.bomItems().find(x => x.src === 'bolt_M10x90'); const r = document.querySelector("#bomPanel tr[data-src='bolt_M10x90']");
+            return [i.no, i.desc, i.qty, r.querySelector('[data-key=no]').classList.contains('auto'), r.querySelector('[data-key=qty]').classList.contains('auto'), app.stack.undoList.length - %d]; }""" % u0)
+        check("BOM: typing sets an override (one undo step each); automatic values stay grey", ov == [12, "Hex bolt", 4, False, True, 2], ov)
+        await pg.click("#bomPanel button:has-text('Balloon all items')")
+        bl = await pg.evaluate("""() => { const m = app.model, cs = m.globals.callouts.filter(c => c.style === 'balloon'); const bolt = cs.find(c => m.calloutById(c.id).targets.length === 4 && m.partById.get(c.targets[0].part).srcName === 'bolt_M10x90');
+            const it = app.annotations.layout().find(i => i.id === bolt.id); return [cs.length, m.calloutText(bolt), it && it.lines.join('|'), it && it.qty, it && it.anchors.length]; }""")
+        check("Balloon all items: one balloon per item; the bolt balloon shows the override item no 12, qty 4X, 4 leaders", bl == [7, "12", "12", "4X", 4], bl)
+        await pg.click("#bomPanel button:has-text('Show table in view')")
+        await pg.wait_for_timeout(200)
+        tb = await pg.evaluate("(() => { const b = app.annotations.bomBox; return b && [b.x, b.y, b.w, b.h, b.head.join('|'), b.rows.length, b.rows[6].join('|')]; })()")
+        check("BOM table in the view: header, 7 rows, override values; default place bottom right",
+              tb and tb[4] == "ITEM NO.|PART NUMBER|DESCRIPTION|QTY" and tb[5] == 7 and tb[6] == "12|bolt_M10x90|Hex bolt|4"
+              and await pg.evaluate("(b) => b[0] + b[2] > app.annotations.size().w - 20 && b[1] + b[3] > app.annotations.size().h - 20", tb), tb)
+        sh = await pg.evaluate("""async () => { const c = app.capture; c.scale.value = '1'; c.transparent.checked = false; c.labels.checked = true; await c.capture();
+            const s = c.shots.at(-1), bm = await createImageBitmap(s.blob), cv = new OffscreenCanvas(bm.width, bm.height), g = cv.getContext('2d'); g.drawImage(bm, 0, 0);
+            const b = app.annotations.bomBox, k = bm.width / app.annotations.size().w; const d = g.getImageData(Math.floor(b.x * k), Math.floor(b.y * k), Math.ceil(b.w * k), Math.ceil(b.h * k)).data;
+            let dark = 0, white = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] < 90 && d[i+1] < 90) dark++; else if (d[i] > 250 && d[i+1] > 250 && d[i+2] > 250) white++; }
+            c.shots.pop(); return [dark, white, d.length / 4]; }""")
+        check("BOM table is in the screenshot (white cells, dark text and grid)", sh[0] > 150 and sh[1] > 0.4 * sh[2], sh)
+        await pg.screenshot(path=os.path.join(TMP, "bom_balloons.png"))
+        # drag the table (one undo step), then reset its place
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        cx, cy = await pg.evaluate("(() => { const b = app.annotations.bomBox, r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + b.x + b.w / 2, r.top + b.y + b.h / 2]; })()")
+        await pg.mouse.move(cx, cy); await pg.mouse.down()
+        for k in range(1, 9): await pg.mouse.move(cx - 15 * k, cy - 20 * k)
+        await pg.mouse.up()
+        mv = await pg.evaluate("[app.model.globals.bom.pos, app.stack.undoList.length, app.stack.undoList.at(-1).label, app.selection.ids.size]")
+        check("drag the BOM table: new place saved, one undo step, no part moved", mv[0] and mv[1] == n1 + 1 and mv[2] == "Move BOM table" and mv[3] == 0, mv)
+        await pg.evaluate("app.stack.undo()")
+        check("undo puts the BOM table back at the default place", await pg.evaluate("app.model.globals.bom.pos") is None)
+        # automatic callout places: not over the model (zoomed out so that there is room around it)
+        await pg.evaluate("""() => { app.deleteCallouts(app.model.globals.callouts.map(c => c.id)); app.addCalloutsForVisible('part');
+            const v = app.viewer, cam = v.camera; if (cam.isOrthographicCamera) cam.zoom *= 0.5; else { const t = v.controls.target; cam.position.sub(t).multiplyScalar(2).add(t); }
+            cam.updateProjectionMatrix(); v.controls.update(); v.render(); }""")
+        ap = await pg.evaluate("""() => { const a = app.annotations, r = a._modelRect(app.model), items = a.layout().filter(i => !i.c.off && !i.c.free);
+            const inside = items.filter(i => i.x < r.x1 && i.x + i.w > r.x0 && i.y < r.y1 && i.y + i.h > r.y0).map(i => i.lines[0]);
+            let ov = 0; for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const A = items[i], B = items[j];
+              if (A.x < B.x + B.w && B.x < A.x + A.w && A.y < B.y + B.h && B.y < A.y + A.h) ov++; }
+            return [items.length, inside, ov, r.x1 - r.x0 < a.size().w * 0.8]; }""")
+        check("automatic callout places: 19 boxes, none over the model rectangle, none overlapping", ap[0] == 19 and ap[1] == [] and ap[2] == 0 and ap[3], ap)
+        await pg.screenshot(path=os.path.join(TMP, "bom_auto_places.png"))
+        await pg.evaluate("app.showTab('part')")
+        while await pg.evaluate("app.stack.undoList.length") > u0: await pg.evaluate("app.stack.undo()")
+
         # --- section: cutaway, caps, pick on a cap, traces clipped
         await pg.evaluate("""() => { app.selection.clear(); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0.6}]);
            app.setGlobal('sec','section',{mode:'cutaway', caps: true, planes:[{axis:'x',on:true,pos:0.5,flip:false},{axis:'y',on:true,pos:0.5,flip:true},{axis:'z',on:false,pos:0.5,flip:false}]});
