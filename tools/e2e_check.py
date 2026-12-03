@@ -198,6 +198,17 @@ async def main():
         check("Nudge drop-down 25 mm changes the step", abs(await offv() - o6 - 25) < 1e-9)
         await pg.select_option("#nudge", "10")
         await pg.evaluate("app.resetAll()")
+        # mixed field: [+] steps EACH item from its own value (one undo step); typing sets all
+        await pg.evaluate(f"app.change('t', [{{kind:'part', id:'{ids[1]}', key:'offset', value:30}}])")
+        await pg.evaluate(f"app.selection.set(['{ids[0]}', '{ids[1]}'], '{ids[0]}')")
+        await pg.wait_for_timeout(200)
+        mixed_ph = await pg.evaluate("(() => { const i = document.querySelector('#props [data-role=offset] input'); return [i.value, i.placeholder]; })()")
+        um = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#props [data-role=offset] .nf-btn").nth(1).click()
+        mo = await pg.evaluate(f"[app.model.partById.get('{ids[0]}').offset, app.model.partById.get('{ids[1]}').offset, app.stack.undoList.length]")
+        check("mixed Offset field: [+] steps each part from its own value (0, 30 -> 10, 40), one undo step",
+              mixed_ph == ["", "—"] and abs(mo[0] - 10) < 1e-9 and abs(mo[1] - 40) < 1e-9 and mo[2] == um + 1, [mixed_ph, mo, um])
+        await pg.evaluate("app.resetAll()")
 
         # --- color schemes update at once
         async def mode(v):
