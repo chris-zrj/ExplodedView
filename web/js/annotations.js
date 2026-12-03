@@ -249,30 +249,40 @@ export class Annotations {
     c.restore();
   }
 
-  /** X/Y/Z axis indicator in the bottom-left corner. */
+  /** X/Y/Z axis indicator in the bottom-left corner: six half-axes (+X -X +Y -Y +Z -Z). Screen only. */
   _drawTriad(c, scale) {
     const cam = this.viewer.camera;
     const q = cam.quaternion.clone().invert();
     const V = cam.position.constructor;
-    const L = 26, ox = 36, oy = this.canvas.clientHeight - 36;
-    const axes = [['X', [1, 0, 0], '#d02020'], ['Y', [0, 1, 0], '#109030'], ['Z', [0, 0, 1], '#2050e0']]
-      .map(([n, a, col]) => ({ n, col, v: new V(...a).applyQuaternion(q) }))
-      .sort((p, r) => p.v.z - r.v.z); // far axes first
+    const L = 26, NEG = 0.7, ox = 36, oy = this.canvas.clientHeight - 36;
+    const base = [['X', [1, 0, 0], '#d02020'], ['Y', [0, 1, 0], '#109030'], ['Z', [0, 0, 1], '#2050e0']];
+    const axes = [];
+    for (const [n, a, col] of base) {
+      const v = new V(...a).applyQuaternion(q);
+      axes.push({ label: '+' + n, col, pos: true, v });
+      axes.push({ label: '−' + n, col, pos: false, v: v.clone().negate() });
+    }
+    axes.sort((p, r) => p.v.z - r.v.z); // far axes first
     c.save();
     c.setTransform(scale, 0, 0, scale, 0, 0);
-    c.lineWidth = 2;
     c.lineCap = 'round';
-    c.font = 'bold 11px Tahoma, Verdana, sans-serif';
+    c.font = 'bold 10px Tahoma, Verdana, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     for (const a of axes) {
-      const x = ox + a.v.x * L, y = oy - a.v.y * L;
-      c.globalAlpha = a.v.z < -0.2 ? 0.55 : 1;
+      const len = a.pos ? L : L * NEG;
+      const x = ox + a.v.x * len, y = oy - a.v.y * len;
+      // Axes that point away from the viewer are dimmed.
+      c.globalAlpha = a.v.z < -0.2 ? 0.45 : 1;
       c.strokeStyle = a.col;
       c.fillStyle = a.col;
+      c.lineWidth = a.pos ? 2 : 1;
+      c.setLineDash(a.pos ? [] : [2, 2]);
       c.beginPath(); c.moveTo(ox, oy); c.lineTo(x, y); c.stroke();
-      c.fillText(a.n, ox + a.v.x * (L + 9), oy - a.v.y * (L + 9));
+      const lr = len + 9;
+      c.fillText(a.label, ox + a.v.x * lr, oy - a.v.y * lr);
     }
+    c.setLineDash([]);
     c.globalAlpha = 1;
     c.fillStyle = '#404040';
     c.beginPath(); c.arc(ox, oy, 2.5, 0, Math.PI * 2); c.fill();

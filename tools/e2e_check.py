@@ -662,6 +662,13 @@ async def main():
         check("200-part assembly loads", perf["parts"] == 201, perf)
         print("   software GL (no GPU), median: %.1f ms per frame with edges, %.1f ms per pick" % (perf["msRender"], perf["msPick"]))
 
+        # --- axis indicator: six half-axes draw without error and put ink in the corner
+        tri = await pg.evaluate("""() => { const a = app.annotations, cv = document.createElement('canvas');
+            cv.width = a.canvas.width; cv.height = a.canvas.height; const g = cv.getContext('2d');
+            a._drawTriad(g, 1); const d = g.getImageData(0, 0, cv.width, cv.height).data; let n = 0;
+            for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; }""")
+        check("axis indicator draws six half-axes", tri > 200, tri)
+
         check("no console errors", len([e for e in errs if "GPU stall" not in e]) == 0, errs[:5])
         await b.close()
     ok = sum(1 for _, o in RESULTS if o)
