@@ -495,6 +495,7 @@ export class AssemblyModel extends EventTarget {
     this._steps = undefined; // explode steps can change
     for (const c of changes) {
       const v = clone(c.value);
+      if (c.kind === 'part' && c.key === 'visible') this._bomCache = null;
       if (c.kind === 'global') this.globals[c.key] = v;
       else if (c.kind === 'groupObj') {
         if (v) this.groups.set(c.id, v); else this.groups.delete(c.id);
@@ -538,15 +539,15 @@ export class AssemblyModel extends EventTarget {
     return (this.globals.callouts || []).filter((c) => c.targets.some((t) => t.part === partId));
   }
 
-  /** BOM items in table order (overrides included). Cached until the parts or the BOM settings change. @returns {import('./bom.js').BomItem[]} */
+  /** BOM items in table order (overrides included). Cached until part visibility or the BOM settings change. @returns {import('./bom.js').BomItem[]} */
   bomItems() {
     const b = this.globals.bom;
-    // Visibility only matters when the quantity counts visible parts.
-    const sig = b && b.visibleOnly ? this.parts.map((p) => (p.visible ? 1 : 0)).join('') : '';
+    // apply() drops the cache when a part is shown or hidden (the quantity can count visible parts only).
+    // No per-call scan of the parts: callouts ask for BOM values on every frame.
     const c = this._bomCache;
-    if (c && c.b === b && c.n === this.parts.length && c.sig === sig) return c.items;
+    if (c && c.b === b && c.n === this.parts.length) return c.items;
     const items = bomItems(this.parts, b);
-    this._bomCache = { b, n: this.parts.length, sig, items, by: new Map(items.map((it) => [it.src, it])) };
+    this._bomCache = { b, n: this.parts.length, items, by: new Map(items.map((it) => [it.src, it])) };
     return items;
   }
 

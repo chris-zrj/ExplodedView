@@ -682,6 +682,9 @@ test('BOM: qty counts all parts, or visible parts only', () => {
   assert(m.bomItems()[3].qty === 4, 'all parts by default');
   m.apply([{ kind: 'global', id: '', key: 'bom', value: { ...m.globals.bom, visibleOnly: true } }]);
   assert(m.bomItems()[3].qty === 1 && m.bomItems()[2].qty === 4, bomRows(m));
+  // Show or hide a part while visibleOnly is on: the cached items update.
+  m.apply([{ kind: 'part', id: hide[0].id, key: 'visible', value: true }]);
+  assert(m.bomItems()[3].qty === 2 && m.bomInfo('bolt_M10x90').qty === 2, bomRows(m));
 });
 test('BOM: overrides, auto, undo, and {item} {desc} in callouts', () => {
   const m = sampleLikeModel();
