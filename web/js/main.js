@@ -14,7 +14,8 @@ import { PartTree } from './ui/partTree.js';
 import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
 import { SectionPanel } from './ui/sectionPanel.js';
-import { LabelPanel } from './ui/labelPanel.js';
+import { CalloutPanel } from './ui/calloutPanel.js';
+import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, calloutNum } from './callouts.js';
 import { CapturePanel } from './ui/capturePanel.js';
 import { SessionPanel } from './ui/sessionPanel.js';
 import { GroupList } from './ui/groupList.js';
@@ -22,7 +23,7 @@ import { MenuBar } from './ui/menuBar.js';
 import { UpdateDialog } from './ui/updateDialog.js';
 import { $, h } from './ui/dom.js';
 import { initSplitters } from './ui/splitters.js';
-import { sub, quatToMat3 } from './geomMath.js';
+import { sub } from './geomMath.js';
 import { THEMES, THEME_BG } from './themes.js';
 
 /** @typedef {import('./partModel.js').Change} Change */
@@ -35,7 +36,9 @@ export class App {
     this.viewer = new Viewer($('viewport'));
     this.stack = new CommandStack();
     this.selection = new Selection();
-    this.annotations = new Annotations(this.viewer, () => this.model, () => this.selection.ids);
+    /** Selected callout (the one in the Callout box). @type {string|null} */ this.callout = null;
+    /** Selected callouts (Ctrl+click adds; for align and distribute). @type {Set<string>} */ this.calloutSel = new Set();
+    this.annotations = new Annotations(this.viewer, () => this.model, () => this.selection.ids, () => ({ primary: this.callout, ids: this.calloutSel }));
     /** @type {{kind: 'points'|'face', points: number[][]}|null} */ this.pick = null;
     this._liveEditing = false;
     this._dragging = false;
@@ -63,7 +66,7 @@ export class App {
     this.props = new PropsPanel($('props'), this);
     this.display = new DisplayPanel($('display'), $('camera'), this);
     this.sectionPanel = new SectionPanel($('sectionPanel'), this);
-    this.labelPanel = new LabelPanel($('labelPanel'), this);
+    this.calloutPanel = new CalloutPanel($('calloutPanel'), this);
     this.capture = new CapturePanel($('capture'), this);
     this.sessionPanel = new SessionPanel($('session'), this);
     this.groupList = new GroupList($('groupList'), this);
@@ -73,7 +76,7 @@ export class App {
       getModel: () => this.model,
       getSelection: () => this.selection.ids,
       isPickMode: () => !!this.pick,
-      overlayDown: (e) => this._labelDown(e),
+      overlayDown: (e) => this._calloutDown(e),
       onClick: (hit, e) => this._click3d(hit, e),
       onDragStart: (id) => { this._dragging = true; if (!this.selection.has(id)) this.selection.set([id], id); },
       onDragEnd: (before, after) => {
@@ -103,7 +106,7 @@ export class App {
     this._wireToolbar();
     this._wireDrop();
     this._wireKeys();
-    this._wireLabelEditing();
+    this._wireCalloutEditing();
     initSplitters();
     this._startHeartbeat();
     this.applyTheme(readPref('theme') || 'classic');
@@ -250,6 +253,8 @@ export class App {
     this.model = model;
     setLengthUnit(model?.units);
     this.stack.clear();
+    this.callout = null;
+    this.calloutSel = new Set();
     this.selection.ids.clear();
     this.selection.primary = null;
     if (model) {
@@ -282,8 +287,12 @@ export class App {
 
   /** @param {Change[]} changes */
   _modelChanged(changes) {
+    const onlyCallouts = changes.every((c) => c.kind === 'callout' || c.kind === 'calloutObj' || (c.kind === 'global' && (c.key === 'callouts' || c.key === 'labels')));
     const global = changes.some((c) => c.kind !== 'part');
-    if (global) {
+    if (changes.some((c) => c.kind === 'calloutObj' || c.key === 'callouts')) this._pruneCalloutSel();
+    if (onlyCallouts) {
+      this.viewer.requestRender(); // callouts are on the overlay only
+    } else if (global) {
       this.viewer.updateAll();
       this.tree.refreshAll();
       this.groupList.render();
@@ -316,7 +325,7 @@ export class App {
     if (tab === 'part') this.props.render();
     else if (tab === 'view') this.display.render();
     else if (tab === 'section') this.sectionPanel.render();
-    else if (tab === 'labels') this.labelPanel.render();
+    else if (tab === 'callouts') this.calloutPanel.render();
     this.groupList.render();
   }
 
@@ -492,19 +501,6 @@ export class App {
     ]);
   }
 
-  /** Show or hide labels of parts. @param {string[]} ids @param {boolean} on */
-  markLabels(ids, on) {
-    const m = this.model;
-    if (!m) return;
-    /** @type {Change[]} */
-    const ch = ids.map((id) => {
-      const p = /** @type {any} */ (m.partById.get(id));
-      return { kind: 'part', id, key: 'label', value: { ...p.label, show: on } };
-    });
-    if (on && m.globals.labels.mode === 'off') ch.push({ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, mode: 'marked' } });
-    this.change(on ? 'Show labels' : 'Hide labels', ch);
-  }
-
   /** @param {string[]} ids @param {boolean} value @param {string[]|null} [onlyThese] if given: these true, the others false */
   setCut(ids, value, onlyThese = null) {
     const set = onlyThese ? new Set(onlyThese) : null;
@@ -525,12 +521,11 @@ export class App {
     }
   }
 
+  /** Show or hide all callouts (toolbar Labels, L). */
   toggleLabels() {
     const m = this.model;
     if (!m) return;
-    const mode = m.globals.labels.mode;
-    if (mode !== 'off') this._lastLabelMode = mode;
-    this.setGlobal('Labels', 'labels', { mode: mode === 'off' ? (this._lastLabelMode || 'all') : 'off' });
+    this.setGlobal(m.globals.labels.show === false ? 'Show callouts' : 'Hide callouts', 'labels', { show: m.globals.labels.show === false });
   }
 
   createGroup() {
@@ -592,6 +587,7 @@ export class App {
   /** @param {any} hit @param {PointerEvent} e */
   _click3d(hit, e) {
     if (this.pick) { this._handlePick(hit); return; }
+    if (!e.ctrlKey && !e.metaKey) this.clearCallout();
     if (!hit) { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) this.selection.clear(); return; }
     if (e.ctrlKey || e.metaKey) this.selection.toggle(hit.partId);
     else if (e.shiftKey) this.selection.add([hit.partId]);
@@ -674,61 +670,261 @@ export class App {
     })));
   }
 
-  // ------------------------------------------------------------ labels in the 3D view
+  // ------------------------------------------------------------ callouts
 
-  /** Pointer down on a label or anchor handle. Returns true if a label took the pointer. @param {PointerEvent} e */
-  _labelDown(e) {
+  /**
+   * Select a callout. Its parts get selected too (they glow).
+   * @param {string|null} id
+   * @param {{add?: boolean, focus?: 'show'|'select'|null}} [o] add: Ctrl+click (add or remove);
+   *   focus: open the Callout box in the Part tab with the text box focused
+   */
+  selectCallout(id, o = {}) {
+    const m = this.model;
+    const c = id && m ? m.calloutById(id) : null;
+    if (!m || !c || !id) { this.clearCallout(); return; }
+    if (o.add) {
+      if (this.calloutSel.has(id)) {
+        this.calloutSel.delete(id);
+        if (this.callout === id) this.callout = [...this.calloutSel].pop() ?? null;
+      } else { this.calloutSel.add(id); this.callout = id; }
+    } else {
+      this.calloutSel = new Set([id]);
+      this.callout = id;
+    }
+    const ids = [...this.calloutSel].flatMap((x) => m.calloutById(x)?.targets.map((t) => t.part) || []);
+    this.selection.set([...new Set(ids)]);
+    if (o.focus) { this._focusCallout = o.focus; this.showTab('part', false); }
+    this._schedulePanels();
+    this.viewer.requestRender();
+  }
+
+  /** Select a list of callouts (no tab change). @param {string[]} ids */
+  selectCallouts(ids) {
+    this.calloutSel = new Set(ids);
+    this.callout = ids[0] ?? null;
+    this._schedulePanels();
+    this.viewer.requestRender();
+  }
+
+  clearCallout() {
+    if (!this.callout && !this.calloutSel.size) return;
+    this.callout = null;
+    this.calloutSel = new Set();
+    this._schedulePanels();
+    this.viewer.requestRender();
+  }
+
+  /** Drop deleted callouts from the callout selection (after undo, for example). */
+  _pruneCalloutSel() {
+    const m = this.model;
+    if (!m) return;
+    for (const id of [...this.calloutSel]) if (!m.calloutById(id)) this.calloutSel.delete(id);
+    if (this.callout && !m.calloutById(this.callout)) this.callout = [...this.calloutSel].pop() ?? null;
+  }
+
+  /** n new callout ids. @param {number} n */
+  _newCalloutIds(n) {
+    const m = /** @type {AssemblyModel} */ (this.model);
+    const base = calloutNum(m.newCalloutId());
+    return Array.from({ length: n }, (_, i) => 'c' + (base + i));
+  }
+
+  /**
+   * Add callouts in one undo step (callouts are turned on if they were off).
+   * @param {string} label @param {import('./callouts.js').Callout[]} list
+   */
+  addCallouts(label, list) {
+    const m = this.model;
+    if (!m || !list.length) return;
+    /** @type {Change[]} */
+    const ch = list.map((c) => ({ kind: 'calloutObj', id: c.id, key: '*', value: c }));
+    if (m.globals.labels.show === false) ch.push({ kind: 'global', id: '', key: 'labels', value: { ...m.globals.labels, show: true } });
+    this.change(label, ch);
+  }
+
+  /** Part ids grouped by source name (BOM item), in tree order. @param {string[]} ids @returns {string[][]} */
+  _byItem(ids) {
+    const m = /** @type {AssemblyModel} */ (this.model);
+    const set = new Set(ids);
+    /** @type {Map<string, string[]>} */
+    const g = new Map();
+    for (const p of m.parts) if (set.has(p.id)) { const l = g.get(p.srcName) || []; l.push(p.id); g.set(p.srcName, l); }
+    return [...g.values()];
+  }
+
+  /**
+   * One callout for the selected parts. Balloon style: one balloon per BOM item.
+   * @param {{focus?: boolean}} [o]
+   */
+  labelSelected(o = {}) {
+    const m = this.model;
+    if (!m) return;
+    const ids = [...this.selection.ids];
+    if (!ids.length) { this.status('Select parts first.'); return; }
+    const style = m.globals.labels.box || 'box';
+    const groups = style === 'balloon' ? this._byItem(ids) : [m.parts.filter((p) => this.selection.has(p.id)).map((p) => p.id)];
+    const newIds = this._newCalloutIds(groups.length);
+    const list = groups.map((g, i) => newCallout(newIds[i], g, { style }));
+    this.addCallouts(list.length > 1 ? `Label selected (${list.length} balloons)` : 'Label selected', list);
+    this.selectCallouts(newIds);
+    if (o.focus) { this._focusCallout = 'select'; this.showTab('part', false); }
+  }
+
+  /** Callouts for all visible parts that have none. @param {'part'|'item'} per */
+  addCalloutsForVisible(per) {
+    const m = this.model;
+    if (!m) return;
+    const ids = m.parts.filter((p) => p.visible && !m.calloutsOf(p.id).length).map((p) => p.id);
+    if (!ids.length) { this.status('All visible parts have a callout.'); return; }
+    const groups = per === 'item' ? this._byItem(ids) : ids.map((id) => [id]);
+    const style = m.globals.labels.box || 'box';
+    const newIds = this._newCalloutIds(groups.length);
+    this.addCallouts(per === 'item' ? 'Callouts per item' : 'Callouts per part', groups.map((g, i) => newCallout(newIds[i], g, { style })));
+    this.status(`${groups.length} callout${groups.length > 1 ? 's' : ''} added.`);
+  }
+
+  /** @param {string[]} ids */
+  deleteCallouts(ids) {
+    const m = this.model;
+    if (!m || !ids.length) return;
+    this.change(ids.length > 1 ? 'Delete callouts' : 'Delete callout', ids.map((id) => ({ kind: 'calloutObj', id, key: '*', value: null })));
+  }
+
+  /** @param {string} id @param {string} key @param {any} value @param {string} label */
+  setCallout(id, key, value, label) {
+    this.change(label, [{ kind: 'callout', id, key, value }]);
+  }
+
+  /** @param {string} id @param {string[]} partIds */
+  addCalloutTargets(id, partIds) {
+    const c = this.model?.calloutById(id);
+    if (!c) return;
+    const have = new Set(c.targets.map((t) => t.part));
+    const add = partIds.filter((p) => !have.has(p)).map((part) => ({ part, anchor: null }));
+    if (add.length) this.setCallout(id, 'targets', [...c.targets, ...add], 'Add callout parts');
+  }
+
+  /** @param {string} id @param {string[]} partIds */
+  removeCalloutTargets(id, partIds) {
+    const c = this.model?.calloutById(id);
+    if (!c) return;
+    const del = new Set(partIds);
+    const keep = c.targets.filter((t) => !del.has(t.part));
+    if (keep.length === c.targets.length) return;
+    /** @type {Change[]} */
+    const ch = [{ kind: 'callout', id, key: 'targets', value: keep }];
+    // A callout without parts keeps its place as a free text box.
+    if (!keep.length && !c.free) {
+      const it = this.annotations.layout().find((x) => x.id === id);
+      const { w, h } = this.annotations.size();
+      ch.push({ kind: 'callout', id, key: 'free', value: it ? [it.cx / w, it.cy / h] : [0.5, 0.12] });
+    }
+    this.change('Remove callout parts', ch);
+  }
+
+  /** Change that puts a laid-out callout box center at (cx, cy). @param {import('./annotations.js').CalloutItem} it @param {number} cx @param {number} cy @returns {Change} */
+  _centerChange(it, cx, cy) {
+    if (it.c.free) {
+      const { w, h } = this.annotations.size();
+      return { kind: 'callout', id: it.id, key: 'free', value: [cx / Math.max(1, w), cy / Math.max(1, h)] };
+    }
+    return { kind: 'callout', id: it.id, key: 'off', value: [cx - it.gx, cy - it.gy] };
+  }
+
+  /** Laid-out boxes of the selected callouts. */
+  _selectedItems() {
+    return this.annotations.layout().filter((it) => this.calloutSel.has(it.id));
+  }
+
+  /** @param {'left'|'right'|'top'|'bottom'} side */
+  alignCallouts(side) {
+    const items = this._selectedItems();
+    if (items.length < 2) { this.status('Select 2 or more callouts (Ctrl+click).'); return; }
+    const pos = alignBoxes(items, side);
+    this.change('Align callouts', items.map((it, i) => this._centerChange(it, pos[i].x + it.w / 2, pos[i].y + it.h / 2)));
+  }
+
+  /** @param {'h'|'v'} axis */
+  distributeCallouts(axis) {
+    const items = this._selectedItems();
+    if (items.length < 3) { this.status('Select 3 or more callouts (Ctrl+click).'); return; }
+    const pos = distributeBoxes(items, axis);
+    this.change('Distribute callouts', items.map((it, i) => this._centerChange(it, pos[i].x + it.w / 2, pos[i].y + it.h / 2)));
+  }
+
+  /** Move the selected callouts (or else all automatic ones) apart so the boxes do not overlap. */
+  arrangeCallouts() {
+    const items = this.annotations.layout();
+    const sel = this.calloutSel.size > 0;
+    const boxes = items.map((it) => ({ x: it.x, y: it.y, w: it.w, h: it.h, movable: sel ? this.calloutSel.has(it.id) : !it.c.off && !it.c.free }));
+    const pos = arrangeBoxes(boxes);
+    /** @type {Change[]} */
+    const ch = [];
+    items.forEach((it, i) => {
+      if (boxes[i].movable && (Math.abs(pos[i].x - it.x) > 0.01 || Math.abs(pos[i].y - it.y) > 0.01)) ch.push(this._centerChange(it, pos[i].x + it.w / 2, pos[i].y + it.h / 2));
+    });
+    if (!ch.length) { this.status('No overlap.'); return; }
+    this.change('Arrange callouts', ch);
+  }
+
+  /** Pointer down on a callout or an anchor handle. Returns true if a callout took the pointer. @param {PointerEvent} e */
+  _calloutDown(e) {
     const m = this.model;
     if (!m) return false;
     const hit = this.annotations.hit(e.clientX, e.clientY);
-    if (!hit) {
-      if (this.annotations.noteSel) { this.annotations.noteSel = null; this.viewer.requestRender(); }
-      return false;
-    }
-    if (hit.item.kind === 'note') return this._noteDown(e, hit.item);
-    this.annotations.noteSel = null;
-    const id = hit.item.partId;
-    const p = m.partById.get(id);
-    if (!p) return false;
+    if (!hit) return false;
     const it = hit.item;
-    const start = clone(p.label);
+    const id = it.id;
+    const c0 = clone(m.calloutById(id));
+    if (!c0) return false;
     const el = this.viewer.renderer.domElement;
     el.setPointerCapture(e.pointerId);
     let moved = false;
-    // Pressing on a label selects its part (Ctrl: add/remove on release).
-    if (!(e.ctrlKey || e.metaKey) && !this.selection.has(id)) this.selection.set([id], id);
-    const move = (ev) => {
+    const others = this.annotations.items.filter((x) => x.id !== id);
+    const edges = { xs: others.map((o) => o.x), ys: others.map((o) => o.y) };
+    const keys = hit.kind === 'label' ? [c0.free ? 'free' : 'off'] : ['targets', 'off'];
+    const move = (/** @type {PointerEvent} */ ev) => {
       if (ev.pointerId !== e.pointerId) return;
       const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
       if (hit.kind === 'label') {
-        m.apply([{ kind: 'part', id, key: 'label', value: { ...start, dx: it.dx + dx, dy: it.dy + dy } }]);
+        let x = it.x + dx, y = it.y + dy;
+        const G = m.globals.labels;
+        // Snap to the grid and to other callouts' left/top edges. Alt: free.
+        if (G.snap !== false && !ev.altKey) ({ x, y } = snapBox(x, y, edges, G.grid ?? 8));
+        m.apply([this._centerChange(it, x + it.w / 2, y + it.h / 2)]);
       } else {
-        const pt = this.viewer.pickOnPart(id, ev.clientX, ev.clientY);
-        if (!pt) return;
-        // World point -> part-local point (rest position, no rotation).
-        const disp = m.displacement(p);
-        const w = [pt.x - p.pos[0] - disp[0], pt.y - p.pos[1] - disp[1], pt.z - p.pos[2] - disp[2]];
-        const R = quatToMat3(p.quat);
-        const local = [0, 1, 2].map((k) => R[0][k] * w[0] + R[1][k] * w[1] + R[2][k] * w[2]);
-        // Keep the label box where it is on the screen.
-        const a2 = this.viewer.project([pt.x, pt.y, pt.z]);
-        m.apply([{ kind: 'part', id, key: 'label', value: { ...start, anchor: local, dx: it.dx - (a2.x - it.ax), dy: it.dy - (a2.y - it.ay) } }]);
+        const a = /** @type {any} */ (hit.anchor);
+        const p = m.partById.get(a.partId);
+        const pt = p && this.viewer.pickOnPart(a.partId, ev.clientX, ev.clientY);
+        if (!p || !pt) return;
+        const targets = c0.targets.map((t, i) => (i === a.i ? { ...t, anchor: m.localAnchor(p, [pt.x, pt.y, pt.z]) } : t));
+        /** @type {Change[]} */
+        const ch = [{ kind: 'callout', id, key: 'targets', value: targets }];
+        if (!c0.free) {
+          // The box stays where it is on the screen: the anchor centroid moves.
+          const a2 = this.viewer.project([pt.x, pt.y, pt.z]);
+          const n = it.anchors.length;
+          ch.push({ kind: 'callout', id, key: 'off', value: [it.cx - (it.gx + (a2.x - a.ax) / n), it.cy - (it.gy + (a2.y - a.ay) / n)] });
+        }
+        m.apply(ch);
       }
     };
-    const up = (ev) => {
+    const up = (/** @type {PointerEvent} */ ev) => {
       if (ev.pointerId !== e.pointerId) return;
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
+      const before = keys.map((key) => ({ kind: /** @type {const} */ ('callout'), id, key, value: clone(c0[key]) }));
       if (moved) {
-        const now = /** @type {any} */ (m.partById.get(id)).label;
-        if (ev.type === 'pointercancel') { m.apply([{ kind: 'part', id, key: 'label', value: start }]); return; }
-        this.stack.push(new SetPropsCommand(m, hit.kind === 'label' ? 'Move label' : 'Move label anchor',
-          [{ kind: 'part', id, key: 'label', value: clone(now) }], [{ kind: 'part', id, key: 'label', value: start }]));
-      } else if (ev.ctrlKey || ev.metaKey) this.selection.toggle(id);
-      else { this.selection.set([id], id); this.editLabel(id, false); }
+        if (ev.type === 'pointercancel') { m.apply(before); return; }
+        const now = /** @type {any} */ (m.calloutById(id));
+        this.stack.push(new SetPropsCommand(m, hit.kind === 'label' ? 'Move callout' : 'Move callout anchor',
+          keys.map((key) => ({ kind: 'callout', id, key, value: clone(now[key]) })), before));
+        this._schedulePanels();
+      } else if (ev.ctrlKey || ev.metaKey) this.selectCallout(id, { add: true });
+      else this.selectCallout(id, { focus: 'show' });
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
@@ -736,106 +932,19 @@ export class App {
     return true;
   }
 
-  /** Pointer down on a free note: drag it, or click to open it in the Labels tab. */
-  _noteDown(e, it) {
-    const m = this.model;
+  _wireCalloutEditing() {
     const el = this.viewer.renderer.domElement;
-    const id = it.noteId;
-    const start = clone(m.globals.notes);
-    const { w: W, h: H } = this.annotations.size();
-    const cx0 = it.x + it.w / 2, cy0 = it.y + it.h / 2;
-    const withPos = (x, y) => start.map((n) => (n.id === id ? { ...n, pos: [x / W, y / H] } : n));
-    let moved = false;
-    el.setPointerCapture(e.pointerId);
-    const move = (ev) => {
-      if (ev.pointerId !== e.pointerId) return;
-      const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
-      if (!moved && Math.hypot(dx, dy) < 3) return;
-      moved = true;
-      m.apply([{ kind: 'global', id: '', key: 'notes', value: withPos(cx0 + dx, cy0 + dy) }]);
-    };
-    const up = (ev) => {
-      if (ev.pointerId !== e.pointerId) return;
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
-      if (!moved) { this.openNote(id); return; }
-      if (ev.type === 'pointercancel') { m.apply([{ kind: 'global', id: '', key: 'notes', value: start }]); return; }
-      this.stack.push(new SetPropsCommand(m, 'Move note',
-        [{ kind: 'global', id: '', key: 'notes', value: clone(m.globals.notes) }],
-        [{ kind: 'global', id: '', key: 'notes', value: start }]));
-    };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    return true;
-  }
-
-  // ------------------------------------------------------------ notes
-
-  /** Open a note in the Labels tab, with its text selected. @param {string} id */
-  openNote(id) {
-    this.annotations.noteSel = id;
-    this._focusNote = id;
-    this.showTab('labels', false);
-    this._schedulePanels();
-    this.viewer.requestRender();
-  }
-
-  /** New note with the selected parts linked. */
-  addNote() {
-    const m = this.model;
-    if (!m) return;
-    const notes = m.globals.notes || [];
-    const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const note = { id, text: '', parts: [...this.selection.ids], pos: [0.5, 0.12 + 0.08 * (notes.length % 8)], show: true };
-    this.change('New note', [{ kind: 'global', id: '', key: 'notes', value: [...notes, note] }]);
-    this.openNote(id);
-  }
-
-  /** @param {string} id @param {object} patch @param {string} label */
-  updateNote(id, patch, label) {
-    const notes = this.model?.globals.notes || [];
-    this.change(label, [{ kind: 'global', id: '', key: 'notes', value: notes.map((n) => (n.id === id ? { ...n, ...patch } : n)) }]);
-  }
-
-  /** @param {string} id @param {string[]} ids @param {boolean} on */
-  linkNote(id, ids, on) {
-    const n = (this.model?.globals.notes || []).find((x) => x.id === id);
-    if (!n) return;
-    const parts = on ? [...new Set([...n.parts, ...ids])] : n.parts.filter((x) => !ids.includes(x));
-    this.updateNote(id, { parts }, on ? 'Link note' : 'Unlink note');
-  }
-
-  /** @param {string} id */
-  removeNote(id) {
-    const notes = this.model?.globals.notes || [];
-    if (this.annotations.noteSel === id) this.annotations.noteSel = null;
-    this.change('Delete note', [{ kind: 'global', id: '', key: 'notes', value: notes.filter((n) => n.id !== id) }]);
-  }
-
-  _wireLabelEditing() {
-    const el = this.viewer.renderer.domElement;
-    // Cursor: move over labels, crosshair over anchor handles.
+    // Cursor: move over callouts, crosshair over anchor handles.
     el.addEventListener('pointermove', (e) => {
       if (e.buttons) return;
       const hit = this.model && this.annotations.items.length ? this.annotations.hit(e.clientX, e.clientY) : null;
       el.style.cursor = hit ? (hit.kind === 'label' ? 'move' : 'crosshair') : '';
     });
-    // Double-click a label: edit its text in the Part tab.
+    // Double-click a callout: edit its text with all text selected.
     el.addEventListener('dblclick', (e) => {
       const hit = this.annotations.hit(e.clientX, e.clientY);
-      if (hit && hit.kind === 'label' && hit.item.kind === 'note') this.openNote(hit.item.noteId);
-      else if (hit && hit.kind === 'label') this.editLabel(hit.item.partId, true);
+      if (hit && hit.kind === 'label') this.selectCallout(hit.item.id, { focus: 'select' });
     });
-  }
-
-  /** Show the label text box of a part in the Part tab. @param {string} id @param {boolean} selectAll */
-  editLabel(id, selectAll) {
-    if (!this.selection.has(id)) this.selection.set([id], id);
-    this._focusLabel = selectAll ? 'select' : 'show';
-    this.showTab('part', false);
-    this._schedulePanels(); // one refresh, after the selection change
   }
 
   // ------------------------------------------------------------ UI wiring
@@ -844,8 +953,6 @@ export class App {
     const has = () => !!this.model;
     const sel = () => !!this.model && this.selection.ids.size > 0;
     const vo = this.viewer.options;
-    const lm = (mode) => ({ label: 'Labels: ' + { off: 'off', all: 'all parts', marked: 'marked parts' }[mode], enabled: has,
-      checked: () => !!this.model && this.model.globals.labels.mode === mode, action: () => this.setGlobal('Labels', 'labels', { mode }) });
     const plane = (i, n) => ({ label: `Plane ${n}`, enabled: has, checked: () => !!this.model && this.model.globals.section.planes[i].on,
       action: () => { const ps = clone(/** @type {any} */ (this.model).globals.section.planes); ps[i].on = !ps[i].on; this.setGlobal(`Section ${n}`, 'section', { planes: ps }); } });
     const q = (val, t) => ({ label: 'Mesh: ' + t, checked: () => this.meshQuality === val, action: () => this.setMeshQuality(/** @type {any} */ (val)) });
@@ -902,7 +1009,7 @@ export class App {
         { label: 'Trace lines', enabled: has, checked: () => !!this.model && this.model.globals.traces.show,
           action: () => this.setGlobal('Traces', 'traces', { show: !this.model?.globals.traces.show }) },
         { label: 'Ghost others', key: 'G', checked: () => this.viewer.ghost, action: () => this._toggleGhost() },
-        lm('off'), lm('all'), lm('marked'),
+        { label: 'Callouts', key: 'L', enabled: has, checked: () => !!this.model && this.model.globals.labels.show !== false, action: () => this.toggleLabels() },
         '-',
         { label: 'Supersample (smoother)', checked: () => vo.supersample, action: () => this.setViewOption({ supersample: !vo.supersample }) },
         { label: 'Small view cube', checked: () => !!this.viewCube.visible, action: () => this.setCubeVisible(!this.viewCube.visible) },
@@ -933,7 +1040,8 @@ export class App {
 
   _wireTabs() {
     document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => this.showTab(/** @type {any} */ (t).dataset.tab)));
-    this.showTab(readPref('tab') || 'part');
+    const t = readPref('tab');
+    this.showTab(t === 'labels' ? 'callouts' : t || 'part');
   }
 
   /** @param {string} tab @param {boolean} [render] */
@@ -1001,7 +1109,7 @@ export class App {
     $('explodeNum').value = pct;
     $('btnPlay').disabled = !m;
     $('tbEdges').setAttribute('aria-pressed', String(this.viewer.options.edges));
-    $('tbLabels').setAttribute('aria-pressed', String(!!m && m.globals.labels.mode !== 'off'));
+    $('tbLabels').setAttribute('aria-pressed', String(!!m && m.globals.labels.show !== false));
     $('tbSection').setAttribute('aria-pressed', String(!!m && m.globals.section.planes.some((p) => p.on)));
     $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
   }
@@ -1106,8 +1214,12 @@ export class App {
       else if (k === 'h' && e.shiftKey) this.showAll();
       else if (k === 'h') this.setVisible([...this.selection.ids], false);
       else if (k === 'i') this.isolate();
+      else if (e.key === 'Delete') { if (this.calloutSel.size) { this.deleteCallouts([...this.calloutSel]); e.preventDefault(); } }
       else if (k === 'g') this._toggleGhost();
-      else if (e.key === 'Escape') { if (this.viewCube.big) this.viewCube.setBig(false); else if (this.pick) this._cancelPick(); else this.selection.clear(); }
+      else if (e.key === 'Escape') {
+        if (this.viewCube.big) this.viewCube.setBig(false); else if (this.pick) this._cancelPick();
+        else if (this.calloutSel.size) this.clearCallout(); else this.selection.clear();
+      }
     });
   }
 

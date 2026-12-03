@@ -41,7 +41,7 @@
     <button id="btnPlay" aria-pressed="false" disabled title="Play explode 0 to 100 to 0 % in a loop (K)">Play</button>
     <span class="sep"></span>
     <button id="tbEdges" aria-pressed="false" title="Edges (E)">Edges</button>
-    <button id="tbLabels" aria-pressed="false" title="Labels (L)">Labels</button>
+    <button id="tbLabels" aria-pressed="false" title="Show or hide all callouts (L)">Labels</button>
     <button id="tbSection" aria-pressed="false" title="Section on/off (S)">Section</button>
     <button id="btnGhost" aria-pressed="false" title="Ghost others (G)">Ghost</button>
     <span class="sep"></span>
@@ -115,13 +115,13 @@
         <button class="tab" data-tab="part" aria-selected="true">Part</button>
         <button class="tab" data-tab="view">View</button>
         <button class="tab" data-tab="section">Section</button>
-        <button class="tab" data-tab="labels">Labels</button>
+        <button class="tab" data-tab="callouts">Callouts</button>
         <button class="tab" data-tab="output">Output</button>
       </div>
       <div class="tab-page" id="tab-part"><div id="props"></div></div>
       <div class="tab-page" id="tab-view" hidden><div id="display"></div><div id="camera"></div></div>
       <div class="tab-page" id="tab-section" hidden><div id="sectionPanel"></div></div>
-      <div class="tab-page" id="tab-labels" hidden><div id="labelPanel"></div></div>
+      <div class="tab-page" id="tab-callouts" hidden><div id="calloutPanel"></div></div>
       <div class="tab-page" id="tab-output" hidden><div id="capture"></div><div id="session"></div></div>
     </aside>
   </main>
@@ -143,9 +143,9 @@
         <tr><td>Move a part</td><td>Drag it with the left button (or one finger). It moves on its axis only.</td></tr>
         <tr><td>Turn camera</td><td>Drag on empty space, or Alt+drag on a part. Right button: pan. Wheel: zoom.</td></tr>
         <tr><td>Select</td><td>Click. Ctrl+click: add/remove. Shift+click in the list: range.</td></tr>
-        <tr><td>Labels</td><td>Click a label: its text opens in the Part tab. Drag a label to move it. Select the part, then drag the small square to move the anchor.</td></tr>
+        <tr><td>Callouts</td><td>Click a callout: its text opens in the Part tab. Ctrl+click: select more callouts. Drag a callout to move it (Alt: no snap). Drag a small square to move an anchor. Delete: delete the selected callouts.</td></tr>
         <tr><td>View cube</td><td>Space: large view selector. Click a face, an edge or a corner (26 views). The views use the model orientation (View tab).</td></tr>
-        <tr><td>Keys</td><td>Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+O open, Ctrl+S save session, Space view cube, P capture, F fit, E edges, L labels, S section,
+        <tr><td>Keys</td><td>Ctrl+Z undo, Ctrl+Shift+Z / Ctrl+Y redo, Ctrl+O open, Ctrl+S save session, Space view cube, P capture, F fit, E edges, L callouts, S section, Delete delete callout,
           H hide, Shift+H show all, I isolate, G ghost, Ctrl+A select all, Esc clear selection</td></tr>
         <tr><td>Panes</td><td>Drag the line between two panes to resize them. Double-click the line to reset it.</td></tr>
         <tr><td>Rename</td><td>Double-click a name in the list.</td></tr>
