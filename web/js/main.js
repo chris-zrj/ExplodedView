@@ -40,6 +40,10 @@ export class App {
     this._liveEditing = false;
     this._dragging = false;
     this._loadId = 0;
+    /** Explode Play: seconds for one sweep 0 -> 100 -> 0 %. */
+    const ps = Number(readPref('playSeconds'));
+    this.playSeconds = ps > 0 ? ps : 3;
+    /** @type {{le: any, phase0: number, t0: number, v: number, raf: number}|null} */ this._play = null;
     /** @type {{file?: File, url?: string, name: string}|null} */ this.lastSource = null;
     /** @type {'draft'|'normal'|'fine'} */ this.meshQuality = /** @type {any} */ (readPref('meshQuality')) || 'normal';
     this.viewBg = readPref('viewBg') || '';
@@ -179,6 +183,7 @@ export class App {
 
   /** Parse in the worker. The page stays responsive. @param {ArrayBuffer} buf @param {string} name @param {any} [session] */
   _loadBuffer(buf, name, session = null) {
+    this._stopPlay('drop');
     const id = ++this._loadId;
     this._pendingSession = session;
     if (!this.worker) {
@@ -320,6 +325,7 @@ export class App {
   /** Do a property change as one undoable command. @param {string} label @param {Change[]} changes */
   change(label, changes) {
     if (!this.model || !changes.length) return;
+    this._stopPlay('commit');
     this.stack.execute(new SetPropsCommand(this.model, label, changes));
   }
 
@@ -954,10 +960,23 @@ export class App {
     $('btnResetAll').addEventListener('click', () => this.resetAll());
     $('btnFit').addEventListener('click', () => this.viewer.fit(this.selection.ids.size ? [...this.selection.ids] : null));
     document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => this.viewer.setView(/** @type {any} */ (b).dataset.view)));
-    this.live($('explode'), 'Explode', () => {
-      $('explodeVal').textContent = $('explode').value + '%';
-      return [{ kind: 'global', id: '', key: 'explode', value: Number($('explode').value) / 100 }];
+    const sl = $('explode'), num = /** @type {HTMLInputElement} */ ($('explodeNum'));
+    // A user move of the slider or the % field stops Play at the value shown (one undo step).
+    sl.addEventListener('input', () => this._stopPlay('commit'));
+    num.addEventListener('input', () => {
+      if (num.value === '') return;
+      this._stopPlay('commit');
+      sl.value = String(Math.min(100, Math.max(0, Math.round(Number(num.value)))));
+      sl.dispatchEvent(new Event('input'));
     });
+    num.addEventListener('change', () => sl.dispatchEvent(new Event('change')));
+    this.live(sl, 'Explode', () => [{ kind: 'global', id: '', key: 'explode', value: Number(sl.value) / 100 }]);
+    $('btnPlay').addEventListener('click', () => this.togglePlay());
+    // Undo and redo stop Play first; the value goes back to the one before Play (no extra step).
+    for (const name of /** @type {const} */ (['undo', 'redo'])) {
+      const run = this.stack[name].bind(this.stack);
+      this.stack[name] = () => { this._stopPlay('cancel'); return run(); };
+    }
     $('btnCapture').addEventListener('click', () => this.capture.capture());
     $('tbEdges').addEventListener('click', () => this.setViewOption({ edges: !this.viewer.options.edges }));
     $('tbLabels').addEventListener('click', () => this.toggleLabels());
@@ -976,12 +995,62 @@ export class App {
 
   _syncToolbar() {
     const m = this.model;
-    $('explode').value = String(Math.round((m?.globals.explode || 0) * 100));
-    $('explodeVal').textContent = $('explode').value + '%';
+    // Old sessions can hold more than 100 %; the UI shows at most 100.
+    const pct = String(Math.min(100, Math.round((m?.globals.explode || 0) * 100)));
+    $('explode').value = pct;
+    $('explodeNum').value = pct;
+    $('btnPlay').disabled = !m;
     $('tbEdges').setAttribute('aria-pressed', String(this.viewer.options.edges));
     $('tbLabels').setAttribute('aria-pressed', String(!!m && m.globals.labels.mode !== 'off'));
     $('tbSection').setAttribute('aria-pressed', String(!!m && m.globals.section.planes.some((p) => p.on)));
     $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
+  }
+
+  /** Play / Pause (button or K). */
+  togglePlay() {
+    if (this._play) this._stopPlay('commit');
+    else this._startPlay();
+  }
+
+  /**
+   * Drive the explode value 0 -> 100 -> 0 % with a cosine curve, one sweep = playSeconds.
+   * The values go through a live edit, so Play makes no undo step until it stops.
+   */
+  _startPlay() {
+    if (!this.model) return;
+    const v0 = Math.min(1, Math.max(0, this.model.globals.explode || 0));
+    // Start the sweep at the current value (on its rising side).
+    const phase0 = Math.acos(1 - 2 * v0) / (2 * Math.PI);
+    const st = { le: this.liveEdit('Play explode'), phase0, t0: performance.now(), v: v0, raf: 0 };
+    this._play = st;
+    this._setPlayUi(true);
+    const tick = (/** @type {number} */ now) => {
+      if (this._play !== st) return;
+      if (!this.model) { this._stopPlay('drop'); return; }
+      const p = phase0 + (now - st.t0) / (this.playSeconds * 1000);
+      st.v = (1 - Math.cos(2 * Math.PI * p)) / 2;
+      st.le.preview([{ kind: 'global', id: '', key: 'explode', value: st.v }]);
+      st.raf = requestAnimationFrame(tick);
+    };
+    st.raf = requestAnimationFrame(tick);
+  }
+
+  /** @param {'commit'|'cancel'|'drop'} how commit: keep the value, one undo step; cancel: back to the value before Play; drop: only stop */
+  _stopPlay(how = 'commit') {
+    const st = this._play;
+    if (!st) return;
+    this._play = null;
+    cancelAnimationFrame(st.raf);
+    if (how === 'commit') st.le.commit([{ kind: 'global', id: '', key: 'explode', value: st.v }]);
+    else if (how === 'cancel') st.le.cancel();
+    this._setPlayUi(false);
+  }
+
+  /** @param {boolean} on */
+  _setPlayUi(on) {
+    const b = $('btnPlay');
+    b.textContent = on ? 'Pause' : 'Play';
+    b.setAttribute('aria-pressed', String(on));
   }
 
   /** @param {boolean} on */
@@ -1032,6 +1101,7 @@ export class App {
       else if (k === 'f') $('btnFit').click();
       else if (k === 'e') this.setViewOption({ edges: !this.viewer.options.edges });
       else if (k === 'l') this.toggleLabels();
+      else if (k === 'k') this.togglePlay();
       else if (k === 's') this.toggleSection();
       else if (k === 'h' && e.shiftKey) this.showAll();
       else if (k === 'h') this.setVisible([...this.selection.ids], false);

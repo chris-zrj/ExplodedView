@@ -96,7 +96,6 @@ input.bad { outline: 2px solid var(--err); outline-offset: -2px; }
 .grow { flex: 1; }
 label.inline { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .tb-explode input { width: 120px; }
-#explodeVal { width: 34px; display: inline-block; text-align: right; }
 
 /* --- main layout --- */
 #main { position: absolute; top: 51px; bottom: 22px; left: 0; right: 0; display: flex; gap: 3px; padding: 3px; }
@@ -312,3 +311,7 @@ table.keys td:first-child { font-weight: bold; white-space: nowrap; }
 .numfield .nf-unit { margin-left: 2px; white-space: nowrap; }
 .plane-row { grid-template-columns: 30px minmax(0, 1fr) auto auto; }
 .plane-row .numfield input { width: 52px; }
+
+/* play */
+#explodeNum { width: 46px; text-align: right; }
+#btnPlay { min-width: 54px; }
