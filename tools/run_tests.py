@@ -4,6 +4,7 @@
 Needs: pip install playwright (and Chrome or Chromium).
     python tools/run_tests.py [unit|e2e|all] [--port N]
 Unit tests run headless in tests.html. The e2e checks run tools/e2e_check.py.
+"all" first runs the Python unit tests in tools/test_run.py (no browser needed).
 Set CHROME=/path/to/chrome to use a given browser. The default port is 8765.
 Exit code 0 means every test passed.
 """
@@ -64,6 +65,16 @@ def stop_server(proc):
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
+
+
+def run_py_tests():
+    """Run tools/test_run.py (Python unit tests for run.py). Return True if all passed."""
+    cmd = [sys.executable, os.path.join(ROOT, "tools", "test_run.py")]
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    print("PY: test_run.py " + ("passed" if r.returncode == 0 else "FAILED"))
+    if r.returncode != 0:
+        print(r.stdout + r.stderr)
+    return r.returncode == 0
 
 
 def run_unit(port, browser):
@@ -128,6 +139,8 @@ def main():
         if not wait_for_server(server, args.port):
             print("server did not answer on port %d" % args.port)
             return 1
+        if args.which == "all":
+            ok = run_py_tests() and ok
         if args.which in ("unit", "all"):
             ok = run_unit(args.port, browser) and ok
         if args.which in ("e2e", "all"):

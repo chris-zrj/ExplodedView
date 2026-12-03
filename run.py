@@ -14,6 +14,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socketserver
@@ -196,9 +197,45 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 # ---------------------------------------------------------------- updates with git
 
+# Found git program (path). Only a found path is cached; a miss is looked up again.
+_GIT_CACHE = {}
+
+
+def _app_version_key(name):
+    """'app-3.10.0' -> (3, 10, 0). Returns None if the name is not app-<numbers>."""
+    m = re.fullmatch(r"app-(\d+(?:\.\d+)*)", name)
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+
+
+def find_git(localappdata=None):
+    """Return the path of git, or None.
+
+    First the PATH. If git is not on the PATH, use the git that GitHub Desktop
+    ships (Windows: %LOCALAPPDATA%\\GitHubDesktop\\app-<version>\\...\\git.exe),
+    taking the newest app version. localappdata can be given for tests.
+    """
+    if localappdata is None and "path" in _GIT_CACHE:
+        return _GIT_CACHE["path"]
+    exe = shutil.which("git")
+    if not exe:
+        base = localappdata if localappdata is not None else os.environ.get("LOCALAPPDATA")
+        found = []
+        if base:
+            for d in (Path(base) / "GitHubDesktop").glob("app-*"):
+                key = _app_version_key(d.name)
+                exe_path = d / "resources" / "app" / "git" / "cmd" / "git.exe"
+                if key is not None and exe_path.is_file():
+                    found.append((key, str(exe_path)))
+        if found:
+            exe = max(found)[1]
+    if exe and localappdata is None:
+        _GIT_CACHE["path"] = exe
+    return exe or None
+
+
 def git(*args, timeout=90):
     """Run git in the app folder. Returns CompletedProcess, or None if git is not installed."""
-    exe = shutil.which("git")
+    exe = find_git()
     if not exe:
         return None
     kw = {}
@@ -215,9 +252,10 @@ def _out(r):
 
 def update_check():
     """Fetch and compare with the upstream branch. Does not change any file."""
-    if not shutil.which("git"):
+    exe = find_git()
+    if not exe:
         return {"ok": False, "reason": "nogit", "repo": REPO_URL,
-                "error": "Git is not installed. Install Git (or GitHub Desktop), then clone the repository."}
+                "error": "Git was not found. Install Git for Windows (git-scm.com), or GitHub Desktop."}
     top = _out(git("rev-parse", "--show-toplevel"))
     if not top or Path(top).resolve() != ROOT:
         return {"ok": False, "reason": "norepo", "repo": REPO_URL,
@@ -225,7 +263,7 @@ def update_check():
     cur = _out(git("log", "-1", "--format=%h|%cs|%s"))
     branch = _out(git("rev-parse", "--abbrev-ref", "HEAD"))
     upstream = _out(git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"))
-    info = {"ok": True, "current": cur, "branch": branch, "upstream": upstream,
+    info = {"ok": True, "current": cur, "branch": branch, "upstream": upstream, "git": exe,
             "remote": _out(git("remote", "get-url", "origin")) or REPO_URL}
     if not upstream:
         info.update(ok=False, reason="noupstream", error="Branch '%s' has no upstream branch on GitHub." % branch)

@@ -21,6 +21,8 @@ If only web files changed, the window reloads; if the launcher changed, the app
 restarts in a new window. Your session files and settings stay. If files in the
 folder were changed by hand, the update stops and tells you which ones.
 
+Updates need git. GitHub Desktop alone is enough: the app finds the git that
+GitHub Desktop ships. Otherwise install Git for Windows and put it on the PATH.
 A copy from a ZIP works too, but it cannot update itself.
 
 ## Run
@@ -481,8 +483,11 @@ file hash is not the same as the committed copy.
   screenshots (labels, 2x size, alpha channel, ZIP), section caps and hatch,
   traces, the view cube, fixed scale, WebM, session reset and load, close model,
   and a 201-part load.
+- `python3 tools/test_run.py` runs 6 Python unit tests for `run.py` (finding git,
+  including the GitHub Desktop copy). No browser needed.
 - `python tools/run_tests.py [unit|e2e|all] [--port N]` starts the server, runs
-  the unit tests and the e2e checks headless, and stops the server. Default is
+  `tools/test_run.py`, the unit tests and the e2e checks headless, and stops the
+  server (`test_run.py` runs first for `all`). Default is
   `all` on port 8765. Exit code 0 means everything passed. Set `CHROME` to use
   another browser.
 - `run.py` with Chrome `--app` under Xvfb: window closed → server stopped in
@@ -519,7 +524,9 @@ A session file has a `version` (now 3). The rules:
 
 ## Known limits
 
-- Updates need Git on the PATH and a copy made with `git clone`. The update only
+- Updates need git and a copy made with `git clone`. On Windows, GitHub Desktop
+  alone is enough (the app uses the git inside GitHub Desktop); otherwise Git for
+  Windows must be on the PATH. The update only
   fast-forwards: it never merges or overwrites your own commits or changed files.
 
 - occt-import-js returns meshes with the transforms already applied. The app
