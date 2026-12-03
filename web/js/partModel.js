@@ -4,6 +4,7 @@ import {
   quatToMat3, mat3MulVec,
 } from './geomMath.js';
 import { partModeColors } from './colors.js';
+import { calloutNum, defaultTemplate, fillTemplate } from './callouts.js';
 
 /** @typedef {import('./geomMath.js').Vec3} Vec3 */
 
@@ -28,7 +29,7 @@ import { partModeColors } from './colors.js';
  *   geometry: number, stepColor: string|null, color: string|null, opacity: number,
  *   axis: AxisSpec, offset: number, group: string|null, visible: boolean,
  *   explodeDir: 'auto'|'+'|'-'|'none'|'dist', explodeDist?: number|null, explodeStep?: number,
- *   label: LabelSpec, cut: boolean, initialName: string,
+ *   cut: boolean, initialName: string,
  *   trace: boolean|null, hatch: HatchSpec|null,
  *   quat: number[], pos: Vec3, center: Vec3, autoDir: Vec3, autoSnapped: string|null, size: number
  * }} Part
@@ -42,19 +43,19 @@ import { partModeColors } from './colors.js';
  */
 
 /**
- * Callout label of a part. null fields use the automatic value.
- * text: label text (null = part name). show: null = follow the label mode, true / false = always / never.
- * dx, dy: label offset from the anchor in screen pixels (null = automatic).
- * anchor: point in part-local coordinates (null = part center). size: font size override.
+ * Old (session version 1 and 2) label of a part. Only for reading and writing old session fields.
  * @typedef {{text: string|null, show: boolean|null, dx: number|null, dy: number|null,
  *   anchor: Vec3|null, size: number|null}} LabelSpec
  */
+/** @typedef {import('./callouts.js').Callout} Callout */
 
 /** @typedef {{id: string, name: string, path: string, children: TreeNode[], partIds: string[]}} TreeNode */
 
 /**
  * A property change. kind 'groupObj' creates (value = Group) or deletes (value = null) a group.
- * @typedef {{kind: 'part'|'group'|'global'|'groupObj', id: string, key: string, value: any}} Change
+ * kind 'calloutObj' creates (value = Callout) or deletes (value = null) a callout.
+ * kind 'callout' sets one key of one callout.
+ * @typedef {{kind: 'part'|'group'|'global'|'groupObj'|'calloutObj'|'callout', id: string, key: string, value: any}} Change
  */
 
 export const AXIS_COLORS = { x: '#e5484d', y: '#30a46c', z: '#3e63dd', custom: '#8e4ec6' };
@@ -121,16 +122,17 @@ export const defaultGlobals = () => ({
   colorMode: 'step',
   // In "By part" mode: parts with the same name get the same color.
   colorSameName: false,
-  // Free notes: { id, text, parts: [part ids], pos: [x, y] (center, fraction of the view), show }.
-  notes: [],
+  // Callouts (part labels and notes), sorted by id number. See callouts.js.
+  callouts: [],
   // Shuffle seed for the automatic colors (0 = the usual order). Changed by "Shuffle colors".
   colorSeed: 0,
   singleColor: '#8fa3bf',
-  // Callout labels: mode 'off' | 'all' | 'marked' (only parts with show = true).
+  // Global callout style. show: all callouts on/off (toolbar Labels). box: style for new callouts.
+  // snap: snap to a grid of `grid` px and to other callouts while you drag. balloonQty: "4X" next to balloons.
   labels: {
-    mode: 'off', font: 'Tahoma', size: 12, bold: false, text: '#000000',
+    show: true, font: 'Tahoma', size: 12, bold: false, text: '#000000',
     box: 'box', bg: '#ffffff', bgOn: true, border: '#000000', borderWidth: 1,
-    leader: '#000000', leaderWidth: 1, end: 'dot',
+    leader: '#000000', leaderWidth: 1, end: 'dot', snap: true, grid: 8, balloonQty: true,
   },
   // Trace lines from the start position to the current position (ASME Y14.2 line types).
   // behind: 'hide' | 'hidden' (hidden-line style) | 'show' for parts of the line behind solid parts.
@@ -309,7 +311,7 @@ export class AssemblyModel extends EventTarget {
       id: 'p' + this.parts.length, index: this.parts.length, name: srcName, srcName, treePath, nodeId,
       geometry: xf.geometry, stepColor: rgb ? linearToHex(rgb) : null, color: null, opacity: 1,
       axis: defaultAxis(), offset: 0, group: null, visible: true, explodeDir: 'auto', explodeDist: null, explodeStep: 0,
-      label: defaultLabel(), cut: true, initialName: srcName, trace: null, hatch: null,
+      cut: true, initialName: srcName, trace: null, hatch: null,
       quat: xf.quat, pos: xf.pos, center: add(mat3MulVec(R, cLocal), xf.pos),
       autoDir: snap.dir, autoSnapped: snap.snapped,
       size: length(sub(g.bboxMax, g.bboxMin)),
@@ -452,6 +454,8 @@ export class AssemblyModel extends EventTarget {
   read(c) {
     if (c.kind === 'global') return clone(this.globals[c.key]);
     if (c.kind === 'groupObj') return clone(this.groups.get(c.id) || null);
+    if (c.kind === 'calloutObj') return clone(this.calloutById(c.id));
+    if (c.kind === 'callout') { const o = this.calloutById(c.id); return o ? clone(o[c.key]) : undefined; }
     const obj = c.kind === 'part' ? this.partById.get(c.id) : this.groups.get(c.id);
     return obj ? clone(obj[c.key]) : undefined;
   }
@@ -467,12 +471,95 @@ export class AssemblyModel extends EventTarget {
       if (c.kind === 'global') this.globals[c.key] = v;
       else if (c.kind === 'groupObj') {
         if (v) this.groups.set(c.id, v); else this.groups.delete(c.id);
+      } else if (c.kind === 'calloutObj') this._setCallout(c.id, v);
+      else if (c.kind === 'callout') {
+        const o = this.calloutById(c.id);
+        if (o) { if (v === undefined) delete o[c.key]; else o[c.key] = v; }
       } else {
         const obj = c.kind === 'part' ? this.partById.get(c.id) : this.groups.get(c.id);
         if (obj) obj[c.key] = v;
       }
     }
     this.dispatchEvent(new CustomEvent('change', { detail: { changes } }));
+  }
+
+  /** Add, replace or (value null) remove a callout. The list stays sorted by id number. @param {string} id @param {Callout|null} v */
+  _setCallout(id, v) {
+    const list = this.globals.callouts || (this.globals.callouts = []);
+    const i = list.findIndex((x) => x.id === id);
+    if (i >= 0) list.splice(i, 1);
+    if (!v) return;
+    let k = list.findIndex((x) => calloutNum(x.id) > calloutNum(id));
+    if (k < 0) k = list.length;
+    list.splice(k, 0, { ...v, id });
+  }
+
+  /** @param {string} id @returns {Callout|null} */
+  calloutById(id) {
+    return (this.globals.callouts || []).find((c) => c.id === id) || null;
+  }
+
+  /** New unique callout id ('c' + number). */
+  newCalloutId() {
+    let n = 0;
+    for (const c of this.globals.callouts || []) n = Math.max(n, calloutNum(c.id));
+    return 'c' + (n + 1);
+  }
+
+  /** Callouts that point to a part. @param {string} partId @returns {Callout[]} */
+  calloutsOf(partId) {
+    return (this.globals.callouts || []).filter((c) => c.targets.some((t) => t.part === partId));
+  }
+
+  /**
+   * BOM values of a source name. T2 (BOM) replaces this with the BOM table values.
+   * Until then: item = 1-based order of the source names in tree order, desc = ''.
+   * @param {string} srcName @returns {{item: number|string, desc: string}}
+   */
+  bomInfo(srcName) {
+    if (!this._bomItems || this._bomParts !== this.parts.length) {
+      this._bomItems = new Map();
+      for (const p of this.parts) if (!this._bomItems.has(p.srcName)) this._bomItems.set(p.srcName, this._bomItems.size + 1);
+      this._bomParts = this.parts.length;
+    }
+    return { item: this._bomItems.get(srcName) ?? '?', desc: '' };
+  }
+
+  /** Text template of a callout (its own text, or the default for its style and targets). @param {Callout} c */
+  calloutTemplate(c) {
+    if (c.text !== null && c.text !== undefined) return c.text;
+    const parts = c.targets.map((t) => this.partById.get(t.part)).filter(Boolean);
+    const one = parts.length > 0 && parts.every((p) => p.srcName === parts[0].srcName);
+    return defaultTemplate(c.style, parts.length, one);
+  }
+
+  /** Placeholder values of a callout: {name} {qty} {item} {desc}. @param {Callout} c */
+  calloutInfo(c) {
+    const parts = /** @type {Part[]} */ (c.targets.map((t) => this.partById.get(t.part)).filter(Boolean));
+    const srcs = [...new Set(parts.map((p) => p.srcName))];
+    const name = parts.length === 1 ? parts[0].name : srcs.length === 1 ? srcs[0] : parts.map((p) => p.name).join(', ');
+    const infos = srcs.map((s) => this.bomInfo(s));
+    return { name, qty: parts.length, item: infos.map((x) => x.item).join(', '), desc: infos.map((x) => x.desc).filter(Boolean).join(', ') };
+  }
+
+  /** Text of a callout with the placeholders filled. @param {Callout} c */
+  calloutText(c) {
+    return fillTemplate(this.calloutTemplate(c), this.calloutInfo(c));
+  }
+
+  /** World position of a callout anchor on a part (moves with the part). @param {Part} p @param {Vec3|null} anchor @returns {Vec3} */
+  anchorWorld(p, anchor) {
+    const d = this.displacement(p);
+    const base = anchor ? add(mat3MulVec(quatToMat3(p.quat), anchor), p.pos) : p.center;
+    return add(base, d);
+  }
+
+  /** World point to part-local anchor (rest position). @param {Part} p @param {number[]} w @returns {Vec3} */
+  localAnchor(p, w) {
+    const d = this.displacement(p);
+    const v = [w[0] - p.pos[0] - d[0], w[1] - p.pos[1] - d[1], w[2] - p.pos[2] - d[2]];
+    const R = quatToMat3(p.quat);
+    return /** @type {Vec3} */ ([0, 1, 2].map((k) => R[0][k] * v[0] + R[1][k] * v[1] + R[2][k] * v[2]));
   }
 
   /** New unique group id. */
@@ -517,22 +604,6 @@ export class AssemblyModel extends EventTarget {
     return out;
   }
 
-  /** World position of the label anchor (moves with the part). @param {Part} p @returns {Vec3} */
-  labelAnchor(p) {
-    const d = this.displacement(p);
-    const a = p.label && p.label.anchor;
-    const base = a ? add(mat3MulVec(quatToMat3(p.quat), a), p.pos) : p.center;
-    return add(base, d);
-  }
-
-  /** True if the label of this part is shown. @param {Part} p */
-  labelShown(p) {
-    const mode = this.globals.labels.mode;
-    if (mode === 'off' || !p.visible) return false;
-    const s = p.label ? p.label.show : null;
-    return mode === 'all' ? s !== false : s === true;
-  }
-
   /** True if the trace line of this part is drawn. @param {Part} p */
   traceShown(p) {
     if (!p.visible) return false;
@@ -568,7 +639,7 @@ export class AssemblyModel extends EventTarget {
     const out = [];
     for (const p of this.parts) {
       const init = { name: p.initialName, axis: defaultAxis(), offset: 0, color: null, opacity: 1, visible: true,
-        group: null, explodeDir: 'auto', explodeDist: null, explodeStep: 0, label: defaultLabel(), cut: true, trace: null, hatch: null };
+        group: null, explodeDir: 'auto', explodeDist: null, explodeStep: 0, cut: true, trace: null, hatch: null };
       for (const [k, v] of Object.entries(init)) {
         if (JSON.stringify(p[k]) !== JSON.stringify(v)) out.push({ kind: 'part', id: p.id, key: k, value: v });
       }
