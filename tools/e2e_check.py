@@ -199,22 +199,22 @@ async def main():
         await pg.select_option("#nudge", "10")
         await pg.evaluate("app.resetAll()")
 
-        # --- color modes update at once
+        # --- color schemes update at once
         async def mode(v):
-            await pg.evaluate(f"app.change('Color mode', [{{kind:'global', id:'', key:'colorMode', value:'{v}'}}])")
+            await pg.evaluate(f"app.change('Color scheme', [{{kind:'global', id:'', key:'colorScheme', value:'{v}'}}])")
         before = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
-        await mode("part")
+        await mode("distinct")
         after = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
         nm = await pg.evaluate("app.model.parts.map(p => p.name)")
         cmap = dict(zip(nm, after))
         touching = [('bolt_M10x90', 'washer_M10'), ('washer_M10', 'top_plate'), ('nut_M10', 'base_plate'), ('spacer_tube', 'top_plate'),
                     ('spacer_tube', 'base_plate'), ('shaft', 'top_plate'), ('base_plate', 'top_plate')]
-        check("color mode 'By part': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
+        check("color scheme 'Distinct': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
               [(a, b) for a, b in touching if cmap[a] == cmap[b]])
-        for m in ["axis", "single", "group", "step"]:
+        for m in ["axis", "single", "step"]:
             await mode(m)
 
-        # --- painted group: only the members change color, in step mode
+        # --- group color: only the members change color, in step mode
         await pg.evaluate("""() => { const ids = app.model.parts.filter(p => /bolt|washer/.test(p.name)).map(p=>p.id); app.selection.set(ids); app.createGroup(); }""")
         await pg.wait_for_timeout(100)
         await pg.locator("#groupList .cf-button").first.click()
@@ -223,16 +223,16 @@ async def main():
         cols = await pg.evaluate("""() => app.model.parts.map(p => [p.name, app.viewer.meshes.get(p.id).material.color.getHexString(), p.stepColor])""")
         members = [c for c in cols if re.match(r"(bolt|washer)", c[0])]
         others = [c for c in cols if not re.match(r"(bolt|washer)", c[0]) and c[0] != 'base_plate']
-        check("group color (hex) paints only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
+        check("group color (hex) colors only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
               and all(c[1] != "00cc44" for c in others))
 
         # --- undo / redo with keyboard
         await pg.evaluate("document.activeElement.blur()")
         await pg.keyboard.press("Control+z")
-        un = await pg.evaluate("[...app.model.groups.values()][0].paint")
+        un = await pg.evaluate("[...app.model.groups.values()][0].color")
         await pg.keyboard.press("Control+Shift+z")
-        re_ = await pg.evaluate("[...app.model.groups.values()][0].paint")
-        check("undo/redo (group paint)", un is False and re_ is True, [un, re_])
+        re_ = await pg.evaluate("[...app.model.groups.values()][0].color")
+        check("undo/redo (group color)", un is None and re_ == "#00cc44", [un, re_])
         for _ in range(80):
             await pg.keyboard.press("Control+z")
         check("undo all returns to the loaded state",
@@ -450,6 +450,76 @@ async def main():
         hid = await pg.evaluate("""(async () => { let seen = null; const v = app.viewer; const f = () => { seen = v.hideSelection; }; v.addEventListener('render', f, {once: true});
             await app.capture.capture(); return seen; })()""")
         check("selection highlight is hidden in screenshots (default)", hid is True and await pg.evaluate("app.viewer.hideSelection") is False, hid)
+
+        # --- color source: Part tab text, swatch marks in the parts list, clear part colors
+        src = lambda: pg.inner_text("#props [data-role=color-src]")
+        mark = lambda pid: pg.evaluate("(id) => document.querySelector(`.trow.part[data-id='${id}'] .swatch`).className", pid)
+        await pg.wait_for_timeout(100)
+        s1 = await src()
+        check("color source text: 'From: part color' for a part with its own color", s1 == "From: part color" and "own" in await mark(nutp), s1)
+        bolts = await pg.evaluate("app.model.parts.filter(p => /^bolt/.test(p.name)).map(p => p.id)")
+        await pg.evaluate("""(ids) => { app.selection.set(ids); app.createGroup(); const g = [...app.model.groups.keys()].at(-1);
+            app.change('Rename group', [{kind:'group', id:g, key:'name', value:'Fasteners'}]);
+            app.change('Group color', [{kind:'group', id:g, key:'color', value:'#00cc44'}]); }""", bolts)
+        await pg.evaluate("(id) => { app.change('Color scheme', [{kind:'global', id:'', key:'colorScheme', value:'distinct'}]); app.selection.set([id], id); }", bolts[0])
+        await pg.wait_for_timeout(150)
+        s2 = await src()
+        m2 = await mark(bolts[0])
+        await pg.screenshot(path=os.path.join(TMP, "color_source.png"))
+        plate = await pg.evaluate("app.model.parts.find(p => p.name === 'top_plate').id")
+        await pg.evaluate("(id) => app.selection.set([id], id)", plate)
+        await pg.wait_for_timeout(150)
+        s3 = await src()
+        m3 = await mark(plate)
+        check("color source text: group and scheme ('From: group 'Fasteners'', 'From: scheme (Distinct)'), swatch marks",
+              s2 == "From: group 'Fasteners'" and s3 == "From: scheme (Distinct)" and "grp" in m2 and "own" not in m2 and "grp" not in m3 and "own" not in m3, [s2, s3, m2, m3])
+        two = [plate, bolts[1]]
+        await pg.evaluate("(ids) => { app.change('c', ids.map(id => ({kind:'part', id, key:'color', value:'#123456'}))); app.selection.set(ids); }", two)
+        await pg.wait_for_timeout(150)
+        u0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.click("#props button:text-is('Clear part colors')")
+        cl = await pg.evaluate("([ids, b]) => [ids.map(id => app.model.partById.get(id).color), app.viewer.meshes.get(b).material.color.getHexString(), app.stack.undoList.length]", [two, bolts[1]])
+        check("Clear part colors (selected): own colors gone, group color shows, one undo step, nut keeps its color",
+              cl[0] == [None, None] and cl[1] == "00cc44" and cl[2] == u0 + 1 and await pg.evaluate("(id) => !!app.model.partById.get(id).color", nutp), cl)
+        await pg.evaluate("app.stack.undo()")
+        await pg.wait_for_timeout(150)
+        await pg.click("#props button:text-is('Clear all part colors')")
+        check("Clear all part colors", await pg.evaluate("app.model.parts.every(p => p.color === null)"))
+        await pg.evaluate("app.stack.undo()")
+        check("undo Clear all part colors brings them back", await pg.evaluate("([a, b]) => app.model.partById.get(a).color === '#123456' && !!app.model.partById.get(b).color", [plate, nutp]))
+
+        # --- an old (version 2) session with colorMode 'group' or 'part' loads with the same colors
+        old_cols = await pg.evaluate("""async () => {
+            const S = await import('./js/session.js'), C = await import('./js/colors.js');
+            const m = app.model, ids = m.parts.map(p => p.id);
+            const json = JSON.parse(JSON.stringify(S.serializeSession(m)));
+            json.version = 2; delete json.globals.colorScheme; delete json.globals.colorSameName;
+            for (const p of json.parts) p.color = null;
+            json.parts[0].color = '#654321';
+            const gids = [...m.groups.keys()];
+            json.groups = gids.map((id, i) => ({ ...json.groups[i], color: i ? '#3366ff' : '#00cc44', paint: false }));
+            const wash = new Set(m.parts.filter(p => /^washer/.test(p.name)).map(p => p.id));
+            json.parts.forEach((p, i) => { if (wash.has(ids[i])) p.group = gids.at(-1); });
+            const mesh = () => m.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const gcol = (sp) => (sp.group ? json.groups.find(g => g.id === sp.group).color : null);
+            // By group (old rule): part color, else the group color (paint or not), else the STEP color.
+            json.globals.colorMode = 'group';
+            const expG = json.parts.map((sp, i) => sp.color || gcol(sp) || m.parts[i].stepColor || '#a7adb5');
+            app.loadSession(json);
+            const gotG = mesh();
+            // By part (old rule): part color, else painted group color (none here), else distinct colors, same name off.
+            json.globals.colorMode = 'part'; json.globals.colorSeed = 0;
+            app.loadSession(json);
+            const dm = C.partModeColors(m, false, 0);
+            const expP = m.parts.map((p, i) => json.parts[i].color || dm.get(p.id));
+            const gotP = mesh();
+            return [expG, gotG, expP, gotP, m.globals.colorScheme, m.globals.colorSameName];
+        }""")
+        check("old v2 session, colorMode 'group': same part colors after load (STEP + group overrides)", old_cols[0] == old_cols[1],
+              [(i, a, b) for i, (a, b) in enumerate(zip(old_cols[0], old_cols[1])) if a != b])
+        check("old v2 session, colorMode 'part': same part colors after load (Distinct, same name off)", old_cols[2] == old_cols[3] and old_cols[4] == "distinct" and old_cols[5] is False,
+              [old_cols[4], old_cols[5]] + [(i, a, b) for i, (a, b) in enumerate(zip(old_cols[2], old_cols[3])) if a != b])
+        await pg.evaluate("app.resetSession()")
 
         # --- far part still gets its section cap
         sh2 = await pg.evaluate("app.model.parts.find(p => p.name === 'shaft').id")
