@@ -132,6 +132,14 @@ async def main():
         e150 = await pg.evaluate("[app.model.globals.explode, document.getElementById('explode').value, app.stack.undoList.length]")
         check("toolbar % field: 40 sets explode 0.4 in one undo step", abs(e40[0] - 0.4) < 1e-9 and e40[1] == nu0 + 1, [e40, nu0])
         check("toolbar % field: 150 clamps to 100 %", abs(e150[0] - 1) < 1e-9 and e150[1] == "100" and e150[2] == nu0 + 2, e150)
+        # no mouse-wheel change: no <input type=number> anywhere (Chrome steps a focused number input on wheel)
+        await pg.focus("#explodeNum")
+        await pg.hover("#explodeNum")
+        await pg.mouse.wheel(0, -300)
+        await pg.wait_for_timeout(100)
+        wh = await pg.evaluate("[document.querySelectorAll('input[type=number]').length, app.model.globals.explode, document.getElementById('explodeNum').value]")
+        check("no number inputs; mouse wheel does not change the toolbar % field", wh[0] == 0 and abs(wh[1] - 1) < 1e-9 and wh[2] == "100", wh)
+        await pg.evaluate("document.activeElement.blur()")
         await pg.evaluate("app.resetAll()")
 
         # --- opacity of one part

@@ -963,6 +963,7 @@ export class App {
       const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
+      this._liveEditing = true; // no panel rebuild on every move (one at the end)
       if (hit.kind === 'label') {
         let x = it.x + dx, y = it.y + dy;
         const G = m.globals.labels;
@@ -992,6 +993,7 @@ export class App {
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
       const before = keys.map((key) => ({ kind: /** @type {const} */ ('callout'), id, key, value: clone(c0[key]) }));
+      if (moved) this._liveEditing = false;
       if (moved) {
         if (ev.type === 'pointercancel') { m.apply(before); return; }
         const now = /** @type {any} */ (m.calloutById(id));
@@ -1020,6 +1022,7 @@ export class App {
       const dx = ev.clientX - e.clientX, dy = ev.clientY - e.clientY;
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
+      this._liveEditing = true;
       m.apply([{ kind: 'global', id: '', key: 'bom', value: { ...clone(m.globals.bom), pos: [(box.x + dx) / W, (box.y + dy) / H] } }]);
     };
     const up = (/** @type {PointerEvent} */ ev) => {
@@ -1028,6 +1031,7 @@ export class App {
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
       if (!moved) return;
+      this._liveEditing = false;
       if (ev.type === 'pointercancel') { m.apply(before); return; }
       this.stack.push(new SetPropsCommand(m, 'Move BOM table', [{ kind: 'global', id: '', key: 'bom', value: clone(m.globals.bom) }], before));
       this._schedulePanels();
@@ -1189,13 +1193,15 @@ export class App {
     const sl = $('explode'), num = /** @type {HTMLInputElement} */ ($('explodeNum'));
     // A user move of the slider or the % field stops Play at the value shown (one undo step).
     sl.addEventListener('input', () => this._stopPlay('commit'));
+    // A text field (not type=number): the mouse wheel must not change the value.
     num.addEventListener('input', () => {
-      if (num.value === '') return;
+      if (num.value.trim() === '' || !isFinite(Number(num.value))) return;
       this._stopPlay('commit');
       sl.value = String(Math.min(100, Math.max(0, Math.round(Number(num.value)))));
       sl.dispatchEvent(new Event('input'));
     });
-    num.addEventListener('change', () => sl.dispatchEvent(new Event('change')));
+    num.addEventListener('change', () => { sl.dispatchEvent(new Event('change')); num.value = sl.value; });
+    num.addEventListener('keydown', (e) => { if (e.key === 'Enter') num.blur(); else if (e.key === 'Escape') { num.value = sl.value; num.blur(); } });
     this.live(sl, 'Explode', () => [{ kind: 'global', id: '', key: 'explode', value: Number(sl.value) / 100 }]);
     $('btnPlay').addEventListener('click', () => this.togglePlay());
     // Undo and redo stop Play first; the value goes back to the one before Play (no extra step).
