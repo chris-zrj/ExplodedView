@@ -95,6 +95,23 @@ async def main():
            return m.position.x === p.pos[0] && m.position.y === p.pos[1] && m.position.z === p.pos[2]; })""")
         check("reset all -> exact start position (and explode 0)", exact and await pg.evaluate("app.model.globals.explode") == 0)
 
+        # --- toolbar explode: slider 0-100 %, Play sweeps, Pause = one undo step
+        check("explode slider max is 100", await pg.evaluate("document.getElementById('explode').max") == "100")
+        pre_v = await pg.evaluate("app.model.globals.explode")
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.click("#btnPlay")
+        await pg.wait_for_timeout(500)
+        v_play = await pg.evaluate("app.model.globals.explode")
+        n_play = await pg.evaluate("app.stack.undoList.length")
+        check("Play animates explode (no undo step while playing)", abs(v_play - pre_v) > 0.05 and n_play == n0, [pre_v, v_play, n0, n_play])
+        await pg.click("#btnPlay")
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        last_label = await pg.evaluate("app.stack.undoList.at(-1).label")
+        check("Pause makes exactly one undo step", n1 == n0 + 1 and last_label == "Play explode", [n0, n1, last_label])
+        await pg.evaluate("app.stack.undo()")
+        back = await pg.evaluate("app.model.globals.explode")
+        check("undo after Pause returns to the value before Play", abs(back - pre_v) < 1e-9, [pre_v, back])
+
         # --- opacity of one part
         await pg.evaluate(f"app.showTab('part'); app.selection.set(['{ids[0]}'], '{ids[0]}')")
         await pg.wait_for_timeout(100)
