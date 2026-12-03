@@ -132,7 +132,12 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; white-space:
 .trow .twist { width: 11px; height: 11px; line-height: 9px; text-align: center; flex: none; font-size: 9px;
   border: 1px solid var(--shadow); background: var(--window); color: var(--wtext); }
 .trow input[type="checkbox"] { margin: 0; flex: none; }
-.trow .swatch { width: 11px; height: 11px; border: 1px solid #000; flex: none; }
+.trow .swatch { width: 11px; height: 11px; border: 1px solid #000; flex: none; position: relative; }
+/* Color source marks: own part color = corner triangle, group color = small square. */
+.trow .swatch.own::after, .trow .swatch.grp::after { content: ''; position: absolute; box-sizing: border-box; }
+.trow .swatch.own::after { top: -1px; right: -1px; border-style: solid; border-width: 0 6px 6px 0; border-color: transparent #fff transparent transparent;
+  filter: drop-shadow(0 0 0.6px #000) drop-shadow(0 0 0.6px #000); }
+.trow .swatch.grp::after { right: -1px; bottom: -1px; width: 5px; height: 5px; background: #fff; border: 1px solid #000; }
 .trow .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .trow .name.asm { font-weight: bold; }
 .trow .axis { font: var(--mono); font-size: 10px; flex: none; min-width: 34px; text-align: right; opacity: 0.8; }
@@ -164,6 +169,7 @@ legend { padding: 0 3px; background: var(--face); }
 .field .ctl > input[type="text"], .field .ctl > textarea { flex: 1; }
 .field .ctl > select { flex: 1 1 60px; min-width: 56px; }
 .field .val { width: 36px; text-align: right; font: var(--mono); }
+.field .color-src { margin: 0 0 0 3px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
 .grow-item.selected { background: var(--sel); color: var(--seltext); }
 .grow-item .name { cursor: default; }

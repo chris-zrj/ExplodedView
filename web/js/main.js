@@ -491,14 +491,26 @@ export class App {
     this.status('Session reset. Undo (Ctrl+Z) brings the edits back.');
   }
 
+  /** Part colors, group colors and the scheme back to the defaults (one undo step). */
   resetColors() {
     const m = this.model;
     if (!m) return;
     this.change('Reset colors', [
       ...m.parts.map((p) => /** @type {Change} */ ({ kind: 'part', id: p.id, key: 'color', value: null })),
-      ...[...m.groups.keys()].map((g) => /** @type {Change} */ ({ kind: 'group', id: g, key: 'paint', value: false })),
-      { kind: 'global', id: '', key: 'colorMode', value: 'step' },
+      ...[...m.groups.keys()].map((g) => /** @type {Change} */ ({ kind: 'group', id: g, key: 'color', value: null })),
+      { kind: 'global', id: '', key: 'colorScheme', value: 'step' },
     ]);
+  }
+
+  /** Remove the own color of these parts (null = all parts); they use the group color or the scheme. @param {string[]|null} ids */
+  clearPartColors(ids = null) {
+    const m = this.model;
+    if (!m) return;
+    const list = (ids ? ids.map((id) => m.partById.get(id)) : m.parts).filter((p) => p && p.color);
+    if (!list.length) { this.status('No part colors to clear.'); return; }
+    this.change(ids ? 'Clear part colors' : 'Clear all part colors',
+      list.map((p) => /** @type {Change} */ ({ kind: 'part', id: /** @type {any} */ (p).id, key: 'color', value: null })));
+    this.status(`${list.length} part color${list.length > 1 ? 's' : ''} cleared.`);
   }
 
   /** @param {string[]} ids @param {boolean} value @param {string[]|null} [onlyThese] if given: these true, the others false */
@@ -536,7 +548,7 @@ export class App {
     const first = m.partById.get(this.selection.primary || ids[0]);
     const n = m.groups.size + 1;
     const group = {
-      id, name: 'Group ' + n, color: paletteColor(n * 5 + 2), paint: false,
+      id, name: 'Group ' + n, color: null,
       axis: first ? clone(m.unitOf(first).axis) : defaultAxis(),
       offset: 0, explodeDir: 'auto', explodeDist: null, explodeStep: 0,
     };
@@ -991,6 +1003,8 @@ export class App {
         { label: 'Reset all positions', enabled: has, action: () => this.resetAll() },
         { label: 'Auto color selected (distinct)', enabled: sel, action: () => this.autoColor([...this.selection.ids]) },
         { label: 'Auto color all parts (distinct)', enabled: has, action: () => this.model && this.autoColor(this.model.parts.map((p) => p.id)) },
+        { label: 'Clear part colors (selected)', enabled: sel, action: () => this.clearPartColors([...this.selection.ids]) },
+        { label: 'Clear all part colors', enabled: has, action: () => this.clearPartColors() },
         { label: 'Reset all colors', enabled: has, action: () => this.resetColors() },
       ] },
       { title: 'View', items: [

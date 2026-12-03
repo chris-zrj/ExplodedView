@@ -111,21 +111,23 @@ export class DisplayPanel {
 
     // ---- Color
     const fsCol = h('fieldset', {}, h('legend', {}, 'Color'));
-    const mode = /** @type {HTMLSelectElement} */ (h('select', { disabled: !m },
-      ...[['step', 'From STEP'], ['part', 'By part'], ['group', 'By group'], ['axis', 'By axis'], ['single', 'Single color']]
-        .map(([val, t]) => h('option', { value: val, selected: m && m.globals.colorMode === val }, t))));
-    mode.addEventListener('change', () => app.change('Color mode', [{ kind: 'global', id: '', key: 'colorMode', value: mode.value }]));
-    fsCol.append(field('Mode', mode));
-    const sameName = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!(m && m.globals.colorSameName), disabled: !m || m.globals.colorMode !== 'part' }));
+    const scheme = m ? m.globals.colorScheme : 'step';
+    const mode = /** @type {HTMLSelectElement} */ (h('select', { disabled: !m, 'data-role': 'color-scheme', title: 'Color of the parts that have no part color and no group color' },
+      ...[['step', 'From STEP'], ['distinct', 'Distinct (by part)'], ['axis', 'By axis'], ['single', 'Single color']]
+        .map(([val, t]) => h('option', { value: val, selected: scheme === val }, t))));
+    mode.addEventListener('change', () => app.change('Color scheme', [{ kind: 'global', id: '', key: 'colorScheme', value: mode.value }]));
+    fsCol.append(field('Scheme', mode));
+    const sameName = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!(m && m.globals.colorSameName), disabled: !m || scheme !== 'distinct' }));
     sameName.addEventListener('change', () => app.change('Same name color', [{ kind: 'global', id: '', key: 'colorSameName', value: sameName.checked }]));
-    fsCol.append(h('div', { class: 'field' }, h('span', {}), h('label', { class: 'inline', title: 'In By part mode: parts with the same name get the same color' }, sameName, 'Same name, same color')));
+    fsCol.append(h('div', { class: 'field' }, h('span', {}), h('label', { class: 'inline', title: 'In the Distinct scheme: parts with the same name get the same color' }, sameName, 'Same name, same color')));
     fsCol.append(field('Single', app.colorEdit('Single color', m ? m.globals.singleColor : '#8fa3bf',
-      (x) => [{ kind: 'global', id: '', key: 'singleColor', value: x }, { kind: 'global', id: '', key: 'colorMode', value: 'single' }])));
-    fsCol.append(h('div', { class: 'note' }, 'Order: part color, then painted group color, then the mode.'));
+      (x) => [{ kind: 'global', id: '', key: 'singleColor', value: x }, { kind: 'global', id: '', key: 'colorScheme', value: 'single' }])));
+    fsCol.append(h('div', { class: 'note' }, 'Order: part color, then group color, then the scheme. Set a part color in the Part tab, a group color in the Groups list.'));
     fsCol.append(h('div', { class: 'btn-row' },
-      h('button', { title: 'Another arrangement of the automatic colors (By part, Auto distinct)',
+      h('button', { title: 'Another arrangement of the automatic colors (Distinct scheme, Auto distinct)',
         onclick: () => app.change('Shuffle colors', [{ kind: 'global', id: '', key: 'colorSeed', value: 1 + Math.floor(Math.random() * 1e9) }]), disabled: !m }, 'Shuffle colors'),
-      h('button', { onclick: () => app.resetColors(), disabled: !m }, 'Reset all colors')));
+      h('button', { title: 'All parts use the group color or the scheme', onclick: () => app.clearPartColors(), disabled: !m }, 'Clear all part colors'),
+      h('button', { title: 'Clear part and group colors; scheme From STEP', onclick: () => app.resetColors(), disabled: !m }, 'Reset all colors')));
     const gopv = h('span', { class: 'val' }, Math.round((m ? m.globals.globalOpacity : 1) * 100) + '%');
     const gop = /** @type {HTMLInputElement} */ (h('input', { type: 'range', min: 0, max: 100, value: Math.round((m ? m.globals.globalOpacity : 1) * 100) }));
     app.live(gop, 'Global opacity', () => {

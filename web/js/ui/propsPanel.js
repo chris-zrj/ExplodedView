@@ -137,14 +137,19 @@ export class PropsPanel {
       return ids.map((id) => ({ kind: 'part', id, key: 'opacity', value: Number(op.value) / 100 }));
     });
     fsLook.append(field('Opacity', op, opv));
-    const autoColor = model.displayColor({ ...p, color: null });
+    // Color: the button, then where the color comes from (part color, group color or scheme).
     const allAuto = parts.every((q) => !q.color);
+    const srcs = [...new Set(parts.map((q) => model.colorSource(q).label))];
     fsLook.append(field('Color', app.colorEdit('Color', model.displayColor(p),
       (hex) => ids.map((id) => ({ kind: 'part', id, key: 'color', value: hex })),
-      { label: 'Default (group or color mode)', color: autoColor, active: allAuto,
+      { label: 'Default (from group / scheme)', color: model.defaultColor(p), active: allAuto,
         pick: () => app.change('Default color', ids.map((id) => ({ kind: 'part', id, key: 'color', value: null }))) },
       // Auto: a color unlike the nearby parts (each selected part gets its own).
-      { distinct: () => distinctColors(model, ids)[0], distinctPick: multi ? () => app.autoColor(ids) : undefined })));
+      { distinct: () => distinctColors(model, ids)[0], distinctPick: multi ? () => app.autoColor(ids) : undefined }),
+    h('span', { class: 'note color-src', 'data-role': 'color-src' }, srcs.length === 1 ? srcs[0] : 'From: several sources')));
+    fsLook.append(h('div', { class: 'btn-row' },
+      h('button', { title: 'The selected parts use the group color or the scheme', disabled: allAuto, onclick: () => app.clearPartColors(ids) }, 'Clear part colors'),
+      h('button', { title: 'All parts use the group color or the scheme', disabled: !model.parts.some((q) => q.color), onclick: () => app.clearPartColors() }, 'Clear all part colors')));
     this.el.append(fsPart);
 
     // ---- Section (per part)
