@@ -13,7 +13,7 @@ import { Selection } from './selection.js';
 import { PartTree } from './ui/partTree.js';
 import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
-import { PlayRun } from './play.js';
+import { PlayRun, loadPlaySpeed } from './play.js';
 import { SectionPanel } from './ui/sectionPanel.js';
 import { CalloutPanel } from './ui/calloutPanel.js';
 import { ExplodePanel } from './ui/explodePanel.js';
@@ -48,9 +48,14 @@ export class App {
     this._liveEditing = false;
     this._dragging = false;
     this._loadId = 0;
-    /** Explode Play: seconds for one sweep 0 -> 100 -> 0 %. */
-    const ps = Number(readPref('playSeconds'));
-    this.playSeconds = ps > 0 ? ps : 3;
+    /** Play and video: seconds for ONE motion (0 -> 100 % or back). One Play loop takes 2 x this. Old pref `playSeconds` was a full loop. */
+    this.playSeconds = loadPlaySpeed(readPref, writePref);
+    /** Pause at 0 % and 100 % (Play and video): on/off and seconds. */
+    this.pauseOn = readPref('pauseOn') === '1';
+    const pq = Number(readPref('pauseSecs'));
+    this.pauseSecs = readPref('pauseSecs') !== null && pq >= 0 ? pq : 0.5;
+    /** Views of these time settings (Explode tab, Video box). They show the same values. @type {Set<{sync: () => void}>} */
+    this.timingViews = new Set();
     /** @type {{run: PlayRun, raf: number}|null} */ this._play = null;
     /** @type {{file?: File, url?: string, name: string}|null} */ this.lastSource = null;
     /** @type {'draft'|'normal'|'fine'} */ this.meshQuality = /** @type {any} */ (readPref('meshQuality')) || 'normal';
@@ -1239,12 +1244,25 @@ export class App {
     $('btnGhost').setAttribute('aria-pressed', String(this.viewer.ghost));
   }
 
-  /** Seconds for one Play sweep (Explode tab). Kept per browser. @param {number} s */
+  /** Seconds for one motion (Play and video). Kept per browser. @param {number} s */
   setPlaySeconds(s) {
     if (!(s > 0)) return;
     this.playSeconds = s;
-    writePref('playSeconds', String(s));
+    writePref('playSpeed', String(s));
+    this._syncTiming();
   }
+
+  /** Pause at 0 % and 100 % (Play and video). Kept per browser. @param {{on?: boolean, secs?: number}} p */
+  setPause(p) {
+    if (p.on !== undefined) { this.pauseOn = !!p.on; writePref('pauseOn', this.pauseOn ? '1' : '0'); }
+    if (p.secs !== undefined && p.secs >= 0) { this.pauseSecs = p.secs; writePref('pauseSecs', String(p.secs)); }
+    this._syncTiming();
+  }
+
+  /** Seconds of each pause now (0 when the pause is off). */
+  pauseSeconds() { return this.pauseOn ? this.pauseSecs : 0; }
+
+  _syncTiming() { for (const v of this.timingViews) v.sync(); }
 
   /** Play / Pause (button or K). */
   togglePlay() {
@@ -1253,14 +1271,14 @@ export class App {
   }
 
   /**
-   * Drive the explode value 0 -> 100 -> 0 % with a cosine curve, one sweep = playSeconds.
+   * Drive the explode value 0 -> 100 -> 0 % with a cosine curve, one motion = playSeconds, plus the pauses when they are on.
    * The values go through a live edit, so Play makes no undo step until it stops.
    */
   _startPlay() {
     if (!this.model) return;
     const v0 = Math.min(1, Math.max(0, this.model.globals.explode || 0));
-    // Start the sweep at the current value (on its rising side).
-    const st = { run: new PlayRun(this.liveEdit('Play explode'), v0, this.playSeconds, performance.now()), raf: 0 };
+    // Start the loop at the current value (on its rising side).
+    const st = { run: new PlayRun(this.liveEdit('Play explode'), v0, this.playSeconds, performance.now(), this.pauseSeconds()), raf: 0 };
     this._play = st;
     this._setPlayUi(true);
     const tick = (/** @type {number} */ now) => {

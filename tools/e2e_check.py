@@ -795,6 +795,54 @@ async def main():
             await new Promise((ok) => { v.onloadedmetadata = ok; }); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise((ok) => { v.ontimeupdate = ok; }); }
             return v.duration; }""", b64(wp3))
         check("WebM at 60 fps: duration is right (1 s, +-10 %)", 0.9 <= dur <= 1.1 + 0.02, dur)
+        # --- pauses: Speed = Video Time (one setting), pause at 0 % and 100 %, video length and the real files
+        tm = await pg.evaluate("""() => { const c = app.capture, q = (sel) => document.querySelector('#explodePanel ' + sel);
+            const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('change')); el.dispatchEvent(new Event('blur')); };
+            app.showTab('explode');
+            set(q('[data-role=speed] input'), '0.5');
+            const r = {video: c.secs.querySelector('input').value};
+            set(c.secs.querySelector('input'), '0.5'); r.exp = q('[data-role=speed] input').value;
+            const on = c.videoEl.querySelector('[data-role=pause-on]'); on.checked = true; on.dispatchEvent(new Event('change'));
+            set(c.videoEl.querySelector('[data-role=pause-secs] input'), '0.25');
+            r.expOn = q('[data-role=pause-on]').checked; r.expSecs = q('[data-role=pause-secs] input').value;
+            c.vmode.value = 'both'; c.vmode.dispatchEvent(new Event('change'));
+            r.both = c.videoSeconds(); r.note = c.lenNote.textContent;
+            c.vmode.value = 'out'; c.vmode.dispatchEvent(new Event('change')); r.out = c.videoSeconds();
+            r.prefs = [localStorage.getItem('sev.playSpeed'), localStorage.getItem('sev.pauseOn'), localStorage.getItem('sev.pauseSecs')];
+            return r; }""")
+        check("Speed and Video Time are one setting; pause on/off and time are shared and kept per browser",
+              tm["video"] == "0.5" and tm["exp"] == "0.5" and tm["expOn"] and tm["expSecs"] == "0.25" and tm["prefs"] == ["0.5", "1", "0.25"], tm)
+        check("video length with pause 0.25 s, Speed 0.5 s: both = 1.75 s, one motion = 1 s (note shows it)",
+              tm["both"] == 1.75 and tm["out"] == 1 and "1.75 s" in tm["note"], tm)
+        await pg.evaluate("""() => { const c = app.capture; c.vmode.value = 'out'; c.vmode.dispatchEvent(new Event('change')); }""")
+        # one motion, Speed 0.5 s, pause 0.25 s = 1.0 s
+        async def rec_now(fmt, fps, scale=0.5):
+            await pg.evaluate("""([f, r, s]) => { const c = app.capture, set = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('change')); };
+                set(c.vformat, f); set(c.vfps, r); set(c.vscale, s); c.vtransparent.checked = false; c.vtransparent.dispatchEvent(new Event('change')); }""", [fmt, fps, scale])
+            async with pg.expect_download(timeout=60000) as d:
+                await pg.evaluate("app.capture.record()")
+            dv = await d.value
+            path = os.path.join(TMP, dv.suggested_filename)
+            await dv.save_as(path)
+            return path
+        wpp = await rec_now("webm", 30)
+        durp = await pg.evaluate("""async (b64) => { const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            const v = document.createElement('video'); v.src = URL.createObjectURL(new Blob([bin], {type: 'video/webm'}));
+            await new Promise((ok) => { v.onloadedmetadata = ok; }); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise((ok) => { v.ontimeupdate = ok; }); }
+            return v.duration; }""", b64(wpp))
+        check("WebM with pauses (one motion 0.5 s + 2 x 0.25 s): duration is 1 s (+-10 %)", 0.9 <= durp <= 1.1 + 0.04, durp)
+        gpp = await rec_now("gif", 20)
+        raw = open(gpp, "rb").read()
+        delays = [raw[i + 4] | (raw[i + 5] << 8) for i in range(len(raw) - 7) if raw[i:i + 3] == b"\x21\xf9\x04"]
+        check("GIF with pauses: sum of frame delays is the video length (1 s + one frame, +-10 %)", 0.9 <= sum(delays) / 100 <= 1.1 + 0.05, [sum(delays), len(delays)])
+        await pg.evaluate("""() => { const c = app.capture; const on = c.videoEl.querySelector('[data-role=pause-on]'); on.checked = false; on.dispatchEvent(new Event('change'));
+            c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); c.vfps.value = '60'; c.vfps.dispatchEvent(new Event('change')); }""")
+        mig = await pg.evaluate("""async () => { localStorage.removeItem('sev.playSpeed'); localStorage.setItem('sev.playSeconds', '3');
+            const m = await import('./js/play.js'); const a = m.loadPlaySpeed((k) => localStorage.getItem('sev.' + k), (k, v) => localStorage.setItem('sev.' + k, v));
+            const b = m.loadPlaySpeed((k) => localStorage.getItem('sev.' + k), (k, v) => localStorage.setItem('sev.' + k, v));
+            localStorage.setItem('sev.playSpeed', '0.5'); return [a, b]; }""")
+        check("old playSeconds (a full loop) is halved once on load", mig == [1.5, 1.5], mig)
+        await pg.evaluate("app.setPause({on: false}); app.setPlaySeconds(3)")
         gfps = await pg.evaluate("""() => { const c = app.capture; c.vformat.value = 'gif'; c.vformat.dispatchEvent(new Event('change'));
             const r = [[...c.vfps.options].map(o => o.value).join(','), c.vfps.value, c.fpsNote.textContent];
             c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); return r; }""")
@@ -825,8 +873,8 @@ async def main():
         check("Explode tab: slider and % field follow the toolbar slider", xs == ["70", "70"], xs)
         await pg.fill("#explodePanel [data-role=speed] input", "5")
         await pg.keyboard.press("Enter")
-        ps = await pg.evaluate("[app.playSeconds, localStorage.getItem('sev.playSeconds')]")
-        check("Explode tab: Speed field sets app.playSeconds (kept per browser)", ps == [5, "5"], ps)
+        ps = await pg.evaluate("[app.playSeconds, localStorage.getItem('sev.playSpeed')]")
+        check("Explode tab: Speed field sets app.playSeconds, one motion (kept per browser)", ps == [5, "5"], ps)
         await pg.fill("#explodePanel [data-role=speed] input", "3")
         await pg.keyboard.press("Enter")
         await pg.wait_for_timeout(100)

@@ -1,6 +1,7 @@
 // Explode tab: explode value (the same as the toolbar), Play, auto gap, the sequence table and video recording.
 import { h, field } from './dom.js';
 import { numField, liveNum } from './numField.js';
+import { timingView } from './timing.js';
 import { storedStep } from '../partModel.js';
 
 /** @typedef {import('../main.js').App} App */
@@ -14,6 +15,7 @@ export class ExplodePanel {
     this.app = app;
     /** @type {HTMLInputElement|null} */ this.slider = null;
     /** @type {any} */ this.pctField = null;
+    /** @type {ReturnType<typeof timingView>|null} */ this.timing = null;
   }
 
   /** Follow the toolbar value (called when the model changes). @param {number} pct */
@@ -45,11 +47,11 @@ export class ExplodePanel {
     this.slider = slider;
     this.pctField = num;
     fsE.append(field('Explode', num), h('div', { class: 'field wide' }, slider));
-    const play = h('button', { 'data-role': 'play', 'aria-pressed': String(!!app._play), title: 'Explode 0 to 100 to 0 % in a loop (K)', onclick: () => app.togglePlay() }, app._play ? 'Pause' : 'Play');
-    const speed = numField({ kind: 'ratio', unit: 's', step: 0.5, digits: 1, min: 0.5, max: 120, value: app.playSeconds, title: 'Seconds for one sweep 0 to 100 to 0 %',
-      onCommit: (v) => app.setPlaySeconds(v ?? 3) });
-    speed.dataset.role = 'speed';
-    fsE.append(field('Play', play), field('Speed', speed));
+    const play = h('button', { 'data-role': 'play', 'aria-pressed': String(!!app._play), title: 'Explode 0 to 100 to 0 % in a loop. Speed is the time of one motion (K)', onclick: () => app.togglePlay() }, app._play ? 'Pause' : 'Play');
+    this.timing?.dispose();
+    this.timing = timingView(app, { speedLabel: 'Speed' });
+    fsE.append(field('Play', play), ...this.timing.fields);
+    fsE.append(h('div', { class: 'note' }, 'Speed is the time for one motion, 0 to 100 %. One Play loop takes 2 x Speed, plus the pauses. Video uses the same Speed and pause.'));
     fsE.append(field('Auto gap', liveNum(app, 'Explode gap', (x) => [{ kind: 'global', id: '', key: 'explodeGap', value: Math.max(0, x || 0) / m.radius }],
       { kind: 'length', min: 0, value: m.globals.explodeGap * m.radius, title: 'Gap between parts that move by the automatic distance' })));
     fsE.append(h('div', { class: 'note' }, `Steps: ${m.explodeSteps()}. Set distance and step per part in the Part tab, or in the table below.`));

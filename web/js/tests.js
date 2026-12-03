@@ -19,7 +19,8 @@ import { parseExpr, mmPerUnit } from './expr.js';
 import { numField, setLengthUnit, setNudgeMm, getNudgeMm } from './ui/numField.js';
 import { bomItems, setOverride, renumber, defaultBom, normalizeBom } from './bom.js';
 import { autoPlace, placeAuto, branchJunction } from './annotations.js';
-import { PlayRun, playPhase0, playValue } from './play.js';
+import { PlayRun, playOffset, playValue, playCycle, loadPlaySpeed } from './play.js';
+import { videoSegments, videoLength, videoValueAt } from './videoPlan.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -812,10 +813,51 @@ function liveEditFor(m, st, label) {
     cancel: () => { if (before) m.apply(before); before = null; },
   };
 }
-test('Play: sweep 0 -> 100 -> 0 %, starts at the current value on its rising side', () => {
-  assert(playValue(playPhase0(0), 0, 3) === 0 && Math.abs(playValue(0, 1500, 3) - 1) < 1e-12 && Math.abs(playValue(0, 3000, 3)) < 1e-12);
-  for (const v of [0, 0.25, 0.8, 1]) near(playValue(playPhase0(v), 0, 3), v, 1e-12, 'start ' + v);
-  assert(playValue(playPhase0(0.5), 100, 3) > 0.5, 'rises first');
+test('Play: loop 0 -> 100 -> 0 %, one motion = Speed, starts at the current value on its rising side', () => {
+  const sp = 1.5;
+  assert(playValue(playOffset(0, sp), 0, sp) === 0 && Math.abs(playValue(0, 1500, sp) - 1) < 1e-12 && Math.abs(playValue(0, 3000, sp)) < 1e-12, 'loop = 2 x Speed');
+  assert(playCycle(sp) === 3 && playCycle(sp, 0.25) === 3.5);
+  for (const v of [0, 0.25, 0.8, 1]) near(playValue(playOffset(v, sp), 0, sp), v, 1e-12, 'start ' + v);
+  assert(playValue(playOffset(0.5, sp), 100, sp) > 0.5, 'rises first');
+});
+test('Play: pause holds the value at 100 % and at 0 % for the pause time, then moves', () => {
+  const sp = 0.5, ps = 0.25, off = playOffset(0, sp, ps); // starts with the hold at 0 %
+  const at = (ms) => playValue(off, ms, sp, ps);
+  assert(at(0) === 0 && at(240) === 0 && at(300) > 0, 'hold at 0 % first');
+  assert(at(250 + 500) === 1 && at(250 + 500 + 240) === 1 && at(250 + 500 + 300) < 1, 'hold at 100 %');
+  assert(at(250 + 500 + 250 + 500) === 0 && at(250 + 500 + 250 + 500 + 100) === 0, 'hold at 0 % at the end');
+  assert(Math.abs(at(1750) - 0) < 1e-12 && at(1750 + 300) > 0, 'next loop: loop = 2 x 0.5 + 2 x 0.25 = 1.5 s, here shifted by the first hold');
+  assert(playCycle(sp, ps) === 1.5);
+  near(playValue(playOffset(0.5, sp, ps), 0, sp, ps), 0.5, 1e-12, 'mid start keeps the value');
+  assert(playValue(playOffset(1, sp, ps), 0, sp, ps) === 1 && playValue(playOffset(1, sp, ps), 240, sp, ps) === 1, 'start at 100 % holds first');
+});
+test('Play speed pref: an old full-loop value is halved once, then kept', () => {
+  const store = { playSeconds: '3' };
+  const rd = (k) => (k in store ? store[k] : null), wr = (k, v) => { store[k] = v; };
+  assert(loadPlaySpeed(rd, wr) === 1.5 && store.playSpeed === '1.5', 'halved');
+  store.playSeconds = '3'; // the old key stays; the new key wins and is not halved again
+  assert(loadPlaySpeed(rd, wr) === 1.5, 'not halved again');
+  wr('playSpeed', '0.75');
+  assert(loadPlaySpeed(rd, wr) === 0.75, 'new value kept');
+  assert(loadPlaySpeed(() => null, () => {}) === 1.5, 'default');
+});
+test('Video timing: Speed 0.5 s, pause 0.25 s: both 1.75 s, one motion 1.0 s', () => {
+  assert(Math.abs(videoLength(videoSegments('both', 0.5, 0.25)) - 1.75) < 1e-12);
+  assert(Math.abs(videoLength(videoSegments('out', 0.5, 0.25)) - 1) < 1e-12 && Math.abs(videoLength(videoSegments('in', 0.5, 0.25)) - 1) < 1e-12);
+  assert(videoLength(videoSegments('both', 0.5, 0)) === 1 && videoLength(videoSegments('out', 0.5)) === 0.5 && videoLength(videoSegments('in', 0.5)) === 0.5, 'no pause');
+  const b = videoSegments('both', 0.5, 0.25);
+  assert(b.length === 5 && b[0].from === 0 && b[0].to === 0 && b[2].from === 1 && b[2].to === 1 && b[4].to === 0, 'pauses at start, 100 % and end');
+  const o = videoSegments('out', 0.5, 0.25);
+  assert(o.length === 3 && o[0].to === 0 && o[2].from === 1, 'out: pause at start and end');
+});
+test('Video timing: value at a time follows the holds and the motions', () => {
+  const b = videoSegments('both', 0.5, 0.25);
+  assert(videoValueAt(b, 0) === 0 && videoValueAt(b, 0.2) === 0 && videoValueAt(b, 0.3) > 0, 'start hold');
+  assert(videoValueAt(b, 0.75) === 1 && videoValueAt(b, 0.9) === 1 && videoValueAt(b, 1.2) < 1, 'hold at 100 %');
+  near(videoValueAt(b, 0.5), 0.5, 1e-12, 'middle of the first motion');
+  assert(videoValueAt(b, 1.75) === 0 && videoValueAt(b, 99) === 0, 'end');
+  const i = videoSegments('in', 0.5, 0.25);
+  assert(videoValueAt(i, 0.1) === 1 && videoValueAt(i, 1.0) === 0, 'assemble only goes 100 -> 0 %');
 });
 test('Play: no undo step while playing; Pause makes one; undo returns to the value before Play', () => {
   const m = makeModel(), st = new CommandStack();

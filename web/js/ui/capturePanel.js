@@ -1,7 +1,8 @@
 // Screenshot options, the thumbnail strip, ZIP download and WebM recording.
 import { h, field, $ } from './dom.js';
 import { colorField } from './colorField.js';
-import { numField } from './numField.js';
+import { timingView } from './timing.js';
+import { videoSegments, videoLength, videoValueAt } from '../videoPlan.js';
 import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo } from '../screenshot.js';
 
 /** @typedef {import('../main.js').App} App */
@@ -37,10 +38,9 @@ export class CapturePanel {
       h('button', { onclick: () => this.capture('copy') }, 'Copy')));
     el.append(fs);
     // Video
-    /** Seconds for one motion (explode or assemble). "Explode, then assemble" makes a video 2 times as long. */
-    this.motionSecs = 3;
-    this.secs = numField({ kind: 'ratio', unit: 's', step: 0.5, digits: 2, min: 0.1, max: 120, value: this.motionSecs,
-      title: 'Seconds for one motion. Explode, then assemble = 2 motions.', onCommit: (v) => { this.motionSecs = v ?? 3; this.showLength(); } });
+    // Time = Play Speed, and the pause: the same settings as in the Explode box (see ./timing.js).
+    this.timing = timingView(app, { speedLabel: 'Time', onChange: () => this.showLength() });
+    this.secs = this.timing.speed;
     this.secs.dataset.role = 'video-secs';
     this.lenNote = h('div', { class: 'note' });
     this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record WebM'));
@@ -48,7 +48,7 @@ export class CapturePanel {
     this.vmode = /** @type {HTMLSelectElement} */ (h('select', {}, h('option', { value: 'both' }, 'Explode, then assemble'), h('option', { value: 'out' }, 'Explode only'), h('option', { value: 'in' }, 'Assemble only')));
     this.vmode.addEventListener('change', () => this.showLength());
     fv.append(field('Motion', this.vmode));
-    fv.append(field('Time', this.secs));
+    fv.append(...this.timing.fields);
     const sel = (opts, def) => /** @type {HTMLSelectElement} */ (h('select', {}, ...opts.map(([v, t]) => h('option', { value: v, selected: v === def }, t))));
     this.vformat = sel([['webm', 'WebM'], ['gif', 'GIF']], 'webm');
     this.vfps = sel(WEBM_FPS.map((f) => [String(f), String(f)]), '30');
@@ -127,10 +127,12 @@ export class CapturePanel {
     }
   }
 
-  /** Video length in seconds: one motion, or two for "Explode, then assemble". */
-  videoSeconds() { return this.motionSecs * (this.vmode.value === 'both' ? 2 : 1); }
+  /** Video length in seconds: one motion (Time = Play Speed), or two for "Explode, then assemble", plus the pauses when they are on. */
+  videoSeconds() { return videoLength(this.segments()); }
 
-  showLength() { this.lenNote.textContent = `Time is for one motion. Video length: ${+this.videoSeconds().toFixed(2)} s.`; }
+  segments() { return videoSegments(/** @type {'out'|'in'|'both'} */ (this.vmode.value), this.app.playSeconds, this.app.pauseSeconds()); }
+
+  showLength() { this.lenNote.textContent = `Video length: ${+this.videoSeconds().toFixed(2)} s.`; }
 
   loadVideoPrefs() {
     try {
@@ -178,8 +180,7 @@ export class CapturePanel {
     const peak = start > 0.05 ? start : 1;
     const format = /** @type {'webm'|'gif'} */ (this.vformat.value);
     const fps = Number(this.vfps.value);
-    const ease = (x) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
-    const mode = this.vmode.value;
+    const segs = this.segments(), len = videoLength(segs);
     this.recBtn.disabled = true;
     app.status('Recording…');
     try {
@@ -187,11 +188,11 @@ export class CapturePanel {
         scale: Number(this.vscale.value), transparent: this.vtransparent.checked, background: this.bgValue,
         helpers: this.helpers.checked, labels: this.labels.checked, planes: this.planes.checked, selection: this.selHl.checked,
       }, app.annotations, {
-        format, fps, frames: Math.round(this.videoSeconds() * fps) + 1,
+        format, fps, frames: Math.round(len * fps) + 1,
         progress: (m) => app.status(m),
-        // One motion takes the set time exactly. both: explode (first half), then assemble (second half).
+        // t goes from 0 to 1 over the whole video. Pauses hold the value.
         setT: (t) => {
-          const e = mode === 'out' ? ease(t) : mode === 'in' ? 1 - ease(t) : t < 0.5 ? ease(t * 2) : 1 - ease(t * 2 - 1);
+          const e = videoValueAt(segs, t * len);
           model.globals.explode = peak * e;
           app.viewer.updateAll();
         },
