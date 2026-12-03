@@ -5,6 +5,7 @@ import {
 } from './geomMath.js';
 import { partModeColors } from './colors.js';
 import { calloutNum, defaultTemplate, fillTemplate } from './callouts.js';
+import { bomItems, defaultBom } from './bom.js';
 
 /** @typedef {import('./geomMath.js').Vec3} Vec3 */
 
@@ -124,6 +125,8 @@ export const defaultGlobals = () => ({
   colorSameName: false,
   // Callouts (part labels and notes), sorted by id number. See callouts.js.
   callouts: [],
+  // BOM (parts list): overrides, table in the view. See bom.js.
+  bom: defaultBom(),
   // Shuffle seed for the automatic colors (0 = the usual order). Changed by "Shuffle colors".
   colorSeed: 0,
   singleColor: '#8fa3bf',
@@ -511,18 +514,23 @@ export class AssemblyModel extends EventTarget {
     return (this.globals.callouts || []).filter((c) => c.targets.some((t) => t.part === partId));
   }
 
-  /**
-   * BOM values of a source name. T2 (BOM) replaces this with the BOM table values.
-   * Until then: item = 1-based order of the source names in tree order, desc = ''.
-   * @param {string} srcName @returns {{item: number|string, desc: string}}
-   */
+  /** BOM items in table order (overrides included). Cached until the parts or the BOM settings change. @returns {import('./bom.js').BomItem[]} */
+  bomItems() {
+    const b = this.globals.bom;
+    // Visibility only matters when the quantity counts visible parts.
+    const sig = b && b.visibleOnly ? this.parts.map((p) => (p.visible ? 1 : 0)).join('') : '';
+    const c = this._bomCache;
+    if (c && c.b === b && c.n === this.parts.length && c.sig === sig) return c.items;
+    const items = bomItems(this.parts, b);
+    this._bomCache = { b, n: this.parts.length, sig, items, by: new Map(items.map((it) => [it.src, it])) };
+    return items;
+  }
+
+  /** BOM values of a source name (item number, description, ...). @param {string} srcName @returns {{item: number|string, desc: string, pn: string, qty: number|string}} */
   bomInfo(srcName) {
-    if (!this._bomItems || this._bomParts !== this.parts.length) {
-      this._bomItems = new Map();
-      for (const p of this.parts) if (!this._bomItems.has(p.srcName)) this._bomItems.set(p.srcName, this._bomItems.size + 1);
-      this._bomParts = this.parts.length;
-    }
-    return { item: this._bomItems.get(srcName) ?? '?', desc: '' };
+    this.bomItems();
+    const it = this._bomCache.by.get(srcName);
+    return it ? { item: it.no, desc: it.desc, pn: it.pn, qty: it.qty } : { item: '?', desc: '', pn: srcName, qty: 0 };
   }
 
   /** Text template of a callout (its own text, or the default for its style and targets). @param {Callout} c */

@@ -1,10 +1,12 @@
 // Session save/load as JSON. Parts match by tree path, then by name.
 import { clone, defaultGlobals, defaultLabel } from './partModel.js';
 import { newCallout, styleFromBox, calloutNum } from './callouts.js';
+import { normalizeBom } from './bom.js';
 
 // Version 2: explode distance/step, plane 'at', traces type, hatch, view frame.
 // Version 3: callouts (globals.callouts) replace part labels (part.label, globals.labels.mode) and notes (globals.notes).
 //   Version 3 files also write the old fields, so a version 2 app still shows most labels.
+//   globals.bom (BOM overrides and table): missing = automatic, table hidden.
 // Rules: unknown keys are ignored, missing keys get defaults (older and newer files both load).
 export const SESSION_VERSION = 3;
 
@@ -145,6 +147,7 @@ export function sessionToChanges(model, json) {
   const g = json.globals || {};
   const def = defaultGlobals();
   for (const k of Object.keys(def)) {
+    if (k === 'bom') { changes.push({ kind: 'global', id: '', key: k, value: normalizeBom(g.bom) }); continue; }
     if (!(k in g) || k === 'callouts') continue;
     const v = def[k] && typeof def[k] === 'object' && !Array.isArray(def[k]) ? { ...def[k], ...g[k] } : g[k];
     if (k === 'labels') {
