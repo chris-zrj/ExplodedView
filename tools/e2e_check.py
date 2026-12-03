@@ -111,6 +111,28 @@ async def main():
         await pg.evaluate("app.stack.undo()")
         back = await pg.evaluate("app.model.globals.explode")
         check("undo after Pause returns to the value before Play", abs(back - pre_v) < 1e-9, [pre_v, back])
+        # K key toggles Play
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("k")
+        await pg.wait_for_timeout(400)
+        k_on = await pg.evaluate("[document.getElementById('btnPlay').textContent, !!app._play, app.stack.undoList.length]")
+        await pg.keyboard.press("k")
+        k_off = await pg.evaluate("[document.getElementById('btnPlay').textContent, !!app._play, app.stack.undoList.length]")
+        check("K key starts Play, K again pauses (one undo step)", k_on == ["Pause", True, n0] and k_off == ["Play", False, n0 + 1], [k_on, k_off, n0])
+        await pg.evaluate("app.stack.undo()")
+        # typing in the toolbar % field sets explode: one undo step, clamps to 100
+        await pg.evaluate("app.resetAll()")
+        nu0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.fill("#explodeNum", "40")
+        await pg.keyboard.press("Enter")
+        await pg.evaluate("document.getElementById('explodeNum').dispatchEvent(new Event('change'))")
+        e40 = await pg.evaluate("[app.model.globals.explode, app.stack.undoList.length]")
+        await pg.fill("#explodeNum", "150")
+        await pg.evaluate("document.getElementById('explodeNum').dispatchEvent(new Event('change'))")
+        e150 = await pg.evaluate("[app.model.globals.explode, document.getElementById('explode').value, app.stack.undoList.length]")
+        check("toolbar % field: 40 sets explode 0.4 in one undo step", abs(e40[0] - 0.4) < 1e-9 and e40[1] == nu0 + 1, [e40, nu0])
+        check("toolbar % field: 150 clamps to 100 %", abs(e150[0] - 1) < 1e-9 and e150[1] == "100" and e150[2] == nu0 + 2, e150)
+        await pg.evaluate("app.resetAll()")
 
         # --- opacity of one part
         await pg.evaluate(f"app.showTab('part'); app.selection.set(['{ids[0]}'], '{ids[0]}')")
@@ -394,6 +416,67 @@ async def main():
         check("old v2 session with a label and a note loads as 2 callouts (text, place, size, parts)",
               v2[0] == 2 and v2[1] == "Old shaft|Old note" and v2[2] == "[30,-20]" and v2[3] == 14 and v2[4] == 2 and v2[5] == "[0.2,0.2]" and v2[6] == 2 and v2[7] == 1, v2)
         await pg.evaluate("app.showTab('part')")
+
+        # --- Distribute (3 callouts), Arrange (removes overlap), branch leader drawing
+        cu0 = await pg.evaluate("app.stack.undoList.length")
+        three = await pg.evaluate("""() => { const ids = [];
+            for (const i of [0, 3, 5]) { app.selection.set([app.model.parts[i].id]); app.labelSelected(); ids.push(app.model.globals.callouts.at(-1).id); }
+            app.selection.clear(); app.viewer.render(); return ids; }""")
+        move = f"""(spec) => {{ const its = app.annotations.layout(); const ch = [];
+            {three!r}.forEach((id, i) => {{ const it = its.find(x => x.id === id); ch.push(app._centerChange(it, spec[i][0], spec[i][1])); }});
+            app.change('test place', ch); app.viewer.render(); }}"""
+        rects = f"""() => app.annotations.layout().filter(it => {three!r}.includes(it.id)).map(it => [it.x, it.y, it.w + it.qw, it.h])"""
+        await pg.evaluate(f"({move})([[300, 300], [305, 306], [310, 303]])")
+        await pg.evaluate(f"app.calloutSel = new Set({three!r}); app.showTab('callouts')")
+        await pg.wait_for_timeout(250)
+        await pg.click("#calloutPanel button:has-text('Arrange selected')")
+        await pg.wait_for_timeout(150)
+        rc = await pg.evaluate(f"({rects})()")
+        ov = [(i, j) for i in range(3) for j in range(i + 1, 3)
+              if rc[i][0] < rc[j][0] + rc[j][2] and rc[j][0] < rc[i][0] + rc[i][2] and rc[i][1] < rc[j][1] + rc[j][3] and rc[j][1] < rc[i][1] + rc[i][3]]
+        check("Arrange selected: three stacked callouts no longer overlap (one undo step)", not ov and await pg.evaluate("app.stack.undoList.at(-1).label") == "Arrange callouts", [rc, ov])
+        await pg.evaluate(f"({move})([[120, 200], [160, 200], [420, 200]])")
+        await pg.evaluate(f"app.calloutSel = new Set({three!r}); app.showTab('callouts')")
+        await pg.wait_for_timeout(250)
+        await pg.click("#calloutPanel button:has-text('Horizontal')")
+        await pg.wait_for_timeout(150)
+        rd = sorted(await pg.evaluate(f"({rects})()"))
+        g1, g2 = rd[1][0] - (rd[0][0] + rd[0][2]), rd[2][0] - (rd[1][0] + rd[1][2])
+        check("Distribute horizontal: equal gaps between 3 callouts, outer ones stay (one undo step)",
+              abs(g1 - g2) < 0.5 and abs(rd[0][0] - (120 - rd[0][2] / 2)) < 1 and await pg.evaluate("app.stack.undoList.at(-1).label") == "Distribute callouts", [rd, g1, g2])
+        # branch leader: 1 trunk + 4 branches (one more line than "each"), trunk ends at the junction 40 % toward the box
+        await pg.evaluate("app.calloutSel = new Set(); app.callout = null")
+        br = await pg.evaluate("""() => { const b = app.model.parts.filter(p => p.srcName.startsWith('bolt')).map(p => p.id);
+            app.selection.set(b); app.labelSelected(); const id = app.model.globals.callouts.at(-1).id; app.selection.clear();
+            const rec = () => { const c = document.createElement('canvas'); c.width = app.annotations.canvas.width; c.height = app.annotations.canvas.height;
+              const g = c.getContext('2d'), log = { moves: [], lines: 0 };
+              const px = new Proxy(g, { get: (t, k) => (typeof t[k] === 'function' ? (...a) => { if (k === 'moveTo') log.moves.push(a); if (k === 'lineTo') log.lines++; return t[k](...a); } : t[k]),
+                set: (t, k, v) => { t[k] = v; return true; } });
+              app.annotations.draw(px, 1); return log; };
+            app.setCallout(id, 'leader', 'each', 'Callout leader'); app.viewer.render(); const each = rec();
+            app.setCallout(id, 'leader', 'branch', 'Callout leader'); app.viewer.render(); const br = rec();
+            const it = app.annotations.layout().find(x => x.id === id);
+            const jx = it.gx + 0.4 * (it.cx - it.gx), jy = it.gy + 0.4 * (it.cy - it.gy);
+            const atJ = br.moves.filter(m => Math.abs(m[0] - jx) < 0.01 && Math.abs(m[1] - jy) < 0.01).length;
+            return [it.anchors.length, br.lines - each.lines, atJ]; }""")
+        check("branch leader draws a trunk and 4 branches (one more line than separate leaders; 4 start at the junction)", br == [4, 1, 4], br)
+        while await pg.evaluate("app.stack.undoList.length") > cu0:
+            await pg.evaluate("app.stack.undo()")
+        await pg.evaluate("app.calloutSel = new Set(); app.callout = null; app.selection.clear(); app.showTab('part')")
+
+        # --- version 1 session file: labels, notes and colors
+        v1 = await pg.evaluate("""() => { const before = app.model.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const s = app.saveSession(); s.version = 1; delete s.globals.callouts; delete s.globals.colorScheme; delete s.globals.colorSameName; s.globals.colorMode = 'step';
+            s.parts.forEach(p => { p.label = {text: null, show: null, dx: null, dy: null, anchor: null, size: null}; });
+            s.globals.labels.mode = 'marked'; delete s.globals.labels.show;
+            s.parts[1].label = {text: 'V1 pin', show: true, dx: 20, dy: -10, anchor: null, size: null};
+            s.globals.notes = [{id: 'n1', text: 'V1 note', parts: [s.parts[2].id], pos: [0.3, 0.3], show: true}];
+            const n0 = app.stack.undoList.length; app.loadSession(s); app.viewer.render();
+            const after = app.model.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const cs = app.model.globals.callouts;
+            const r = [cs.length, cs.map(c => app.model.calloutText(c)).join('|'), JSON.stringify(before) === JSON.stringify(after), app.annotations.layout().length];
+            app.stack.undo(); return r; }""")
+        check("v1 session file loads with 2 callouts (label and note) and the same colors", v1 == [2, "V1 pin|V1 note", True, 2], v1)
 
         # --- BOM: tab, overrides, balloons with item numbers, table in the view (drag, screenshot), automatic callout places
         u0 = await pg.evaluate("app.stack.undoList.length")
