@@ -1,5 +1,5 @@
 // Part tab: properties of the selected part(s). Edits go through app.change / app.liveEdit (commands).
-import { h, field, fmt } from './dom.js';
+import { h, field, fmt, common, mixedSelect, MIXED } from './dom.js';
 import { HATCH_TYPES } from '../partModel.js';
 import { calloutBox, partCallouts } from './calloutPanel.js';
 import { distinctColors } from '../colors.js';
@@ -46,25 +46,21 @@ export class PropsPanel {
     const setParts = (label, key, fn) => app.change(label, parts.map((q) => ({ kind: 'part', id: q.id, key, value: fn(q) })));
 
     // ---- Part
-    const fsPart = h('fieldset', {}, h('legend', {}, multi ? `${ids.length} parts (changes apply to all)` : 'Part'));
-    const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: p.name, disabled: multi }));
+    const fsPart = h('fieldset', {}, h('legend', {}, multi ? `Part (${ids.length} parts, changes apply to all)` : 'Part'));
+    const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: multi ? '' : p.name, placeholder: multi ? '—' : '', disabled: multi }));
     name.addEventListener('change', () => {
       const v = name.value.trim();
       if (v) app.change('Rename', [{ kind: 'part', id: p.id, key: 'name', value: v }]);
     });
     fsPart.append(field('Name', name));
-    const gs = /** @type {HTMLSelectElement} */ (h('select', {},
-      h('option', { value: '' }, '(none)'),
-      ...[...model.groups.values()].map((g) => h('option', { value: g.id, selected: p.group === g.id }, g.name))));
+    const gs = mixedSelect([['', '(none)'], .../** @type {[string, string][]} */ ([...model.groups.values()].map((g) => [g.id, g.name]))], common(parts.map((q) => q.group || '')));
     gs.addEventListener('change', () => app.setGroup(ids, gs.value || null));
     fsPart.append(field('Group', gs));
     fsPart.append(h('div', { class: 'note' }, p.treePath));
 
     // ---- Move
     const fsMove = h('fieldset', {}, h('legend', {}, p.group ? `Move (group "${model.groups.get(p.group)?.name}")` : 'Move'));
-    const axSel = /** @type {HTMLSelectElement} */ (h('select', {},
-      ...[['auto', 'Auto (PCA)'], ['x', 'Global X'], ['y', 'Global Y'], ['z', 'Global Z'], ['custom', 'Custom']]
-        .map(([v, t]) => h('option', { value: v, selected: u.axis.mode === v }, t))));
+    const axSel = mixedSelect([['auto', 'Auto (PCA)'], ['x', 'Global X'], ['y', 'Global Y'], ['z', 'Global Z'], ['custom', 'Custom']], common(units.map((x) => x.axis.mode)));
     axSel.addEventListener('change', () => {
       const mode = axSel.value;
       app.change('Set axis', units.map((x) => {
@@ -82,21 +78,21 @@ export class PropsPanel {
     } }, 'Flip');
     fsMove.append(field('Axis', axSel, flip));
     const ax = model.axisOf(u);
-    fsMove.append(h('div', { class: 'note num' }, `dir (${ax.dir.map((v) => fmt(v, 3)).join(', ')})` +
-      (u.axis.mode === 'auto' && 'autoSnapped' in u && u.autoSnapped ? ` snap ${String(u.autoSnapped).toUpperCase()}` : '')));
+    if (units.length === 1) {
+      fsMove.append(h('div', { class: 'note num' }, `dir (${ax.dir.map((v) => fmt(v, 3)).join(', ')})` +
+        (u.axis.mode === 'auto' && 'autoSnapped' in u && u.autoSnapped ? ` snap ${String(u.autoSnapped).toUpperCase()}` : '')));
+    }
     fsMove.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Click two points on the model', onclick: () => app.startPick('points') }, 'Axis by 2 points'),
       h('button', { title: 'Click a flat face (normal) or a round face (center axis)', onclick: () => app.startPick('face') }, 'Axis from face')));
-    // Start values are fixed now: the model changes while a button repeats.
-    const offStart = units.map((x) => x.offset);
-    const u0 = u.offset;
-    const off = liveNum(app, 'Set offset', (v) => units.map((x, i) => ({ ...uref(x), key: 'offset', value: x === u ? v : offStart[i] + (/** @type {number} */ (v) - u0) })), // same delta for all selected units
-      { kind: 'length', value: u.offset });
+    // One typed or nudged value sets the offset of all selected units. Different values show empty ("—").
+    const offC = common(units.map((x) => x.offset));
+    const off = liveNum(app, 'Set offset', (v) => units.map((x) => ({ ...uref(x), key: 'offset', value: v })),
+      { kind: 'length', value: offC === MIXED ? null : offC, mixed: offC === MIXED });
     off.dataset.role = 'offset';
     fsMove.append(field('Offset', off));
-    const tr = /** @type {HTMLSelectElement} */ (h('select', { title: 'Trace line from the start position' },
-      ...[['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']]
-        .map(([v, t]) => h('option', { value: v, selected: (p.trace === null || p.trace === undefined ? '' : p.trace ? '1' : '0') === v }, t))));
+    const tr = mixedSelect([['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']],
+      common(parts.map((q) => (q.trace === null || q.trace === undefined ? '' : q.trace ? '1' : '0'))), { title: 'Trace line from the start position' });
     tr.addEventListener('change', () => setParts('Trace line', 'trace', () => (tr.value === '' ? null : tr.value === '1')));
     fsMove.append(field('Trace line', tr));
     fsMove.append(h('div', { class: 'btn-row' },
@@ -107,22 +103,19 @@ export class PropsPanel {
 
     // ---- Explode (where the part goes at Explode 100 %)
     const fsEx = h('fieldset', {}, h('legend', {}, 'Explode'));
-    const ex = /** @type {HTMLSelectElement} */ (h('select', { title: 'Where the part goes when you explode' },
-      ...[['auto', 'Auto (away from center)'], ['+', 'Auto, + side'], ['-', 'Auto, − side'], ['dist', 'Distance (set below)'], ['none', 'Do not move']]
-        .map(([v, t]) => h('option', { value: v, selected: u.explodeDir === v }, t))));
-    ex.addEventListener('change', () => app.change('Explode mode', units.flatMap((x) => [
-      { ...uref(x), key: 'explodeDir', value: ex.value },
-      // Distance mode starts from the auto distance, so the part does not jump.
-      ...(ex.value === 'dist' && (x.explodeDist === null || x.explodeDist === undefined) ? [{ ...uref(x), key: 'explodeDist', value: model.explodeTarget(x) }] : []),
-    ])));
+    const ex = mixedSelect([['auto', 'Auto (away from center)'], ['+', 'Auto, + side'], ['-', 'Auto, − side'], ['dist', 'Distance (set below)'], ['none', 'Do not move']],
+      common(units.map((x) => x.explodeDir)), { title: 'Where the part goes when you explode' });
+    ex.addEventListener('change', () => app.setExplodeMode(units, ex.value));
     fsEx.append(field('Mode', ex));
-    const tgt = model.explodeTarget(u);
+    const tgt = common(units.map((x) => model.explodeTarget(x)));
     const dist = liveNum(app, 'Explode distance', (v) => units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: v }]),
-      { kind: 'length', value: tgt, title: 'Signed distance along the axis at Explode 100 %' });
+      { kind: 'length', value: tgt === MIXED ? null : tgt, mixed: tgt === MIXED, title: 'Signed distance along the axis at Explode 100 %' });
     fsEx.append(field('Distance', dist));
-    const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.round(v ?? 0) })),
-      { kind: 'int', value: u.explodeStep || 0, min: 0, max: 99, title: 'Order: step 0 moves first, then 1, ...' });
-    fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()} (0 = first)`)));
+    // Shown from 1; stored from 0.
+    const stepC = common(units.map((x) => x.explodeStep || 0));
+    const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.max(0, Math.round(v ?? 1) - 1) })),
+      { kind: 'int', value: stepC === MIXED ? null : stepC + 1, mixed: stepC === MIXED, min: 1, max: 100, title: 'Order: step 1 moves first, then step 2, ...' });
+    fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()}`)));
     fsEx.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Drag the part where it should be when exploded, then click: that place becomes its exploded place', onclick: () => app.setExplodeFromCurrent(units) }, 'Set from current place'),
       h('button', { title: 'Back to the automatic distance', onclick: () => app.change('Explode auto', units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'auto' }, { ...uref(x), key: 'explodeDist', value: null }])) }, 'Auto')));
@@ -130,7 +123,8 @@ export class PropsPanel {
 
     // ---- Look
     const fsLook = h('fieldset', {}, h('legend', {}, 'Look'));
-    const opv = h('span', { class: 'val' }, Math.round(p.opacity * 100) + '%');
+    const opC = common(parts.map((q) => Math.round(q.opacity * 100)));
+    const opv = h('span', { class: 'val' }, opC === MIXED ? '—' : opC + '%');
     const op = /** @type {HTMLInputElement} */ (h('input', { type: 'range', min: 0, max: 100, value: Math.round(p.opacity * 100) }));
     app.live(op, 'Opacity', () => {
       opv.textContent = op.value + '%';
@@ -160,16 +154,14 @@ export class PropsPanel {
     fsSec.append(field('Cut', h('label', { class: 'inline' }, cut, 'Cut by section planes')));
     const hs = model.hatchOf(p);
     const own = !!p.hatch;
-    const hType = /** @type {HTMLSelectElement} */ (h('select', {},
-      h('option', { value: '', selected: !own }, 'Default (Section tab)'),
-      ...HATCH_TYPES.map(([v, t]) => h('option', { value: v, selected: own && p.hatch?.type === v }, t))));
+    const hType = mixedSelect([['', 'Default (Section tab)'], .../** @type {[string, string][]} */ (HATCH_TYPES)], common(parts.map((q) => (q.hatch ? q.hatch.type : ''))));
     const mkHatch = (patch) => (q) => (patch === null ? null : { ...(q.hatch || { type: hs.type, angle: hs.angle, spacing: null, color: hs.color, width: hs.width }), ...patch });
     hType.addEventListener('change', () => setParts('Hatch', 'hatch', mkHatch(hType.value ? { type: hType.value } : null)));
     fsSec.append(field('Hatch', hType));
     if (own) {
       const hatchNum = (label, key, o) => liveNum(app, label, (v) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'hatch', value: mkHatch({ [key]: v })(q) })), o);
       fsSec.append(field('Angle', hatchNum('Hatch angle', 'angle', { kind: 'angle', value: hs.angle })));
-      fsSec.append(field('Spacing', hatchNum('Hatch spacing', 'spacing', { kind: 'length', value: p.hatch?.spacing ?? null, min: 1e-6, allowEmpty: true,
+      fsSec.append(field('Spacing', hatchNum('Hatch spacing', 'spacing', { kind: 'length', value: p.hatch?.spacing ?? null, min: 1e-6, allowEmpty: true, digits: 2,
         placeholder: fmt(hs.spacing, 2), step: () => nudgeInModelUnits() / 10 })));
       fsSec.append(field('Line width', hatchNum('Hatch width', 'width', { kind: 'px', value: hs.width, min: 0.5, max: 6 })));
       fsSec.append(field('Line color', app.colorEdit('Hatch color', hs.color, (hex) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'hatch', value: mkHatch({ color: hex })(q) })))));
@@ -185,7 +177,7 @@ export class PropsPanel {
     const { model, selection } = this.app;
     const f = /** @type {any} */ (this.el.querySelector('[data-role="offset"]'));
     if (!f || !model || !selection.primary) return;
-    const p = model.partById.get(selection.primary);
-    if (p) f.setValue(model.unitOf(p).offset);
+    const c = common(this.app.selectedUnits().map((x) => x.offset));
+    if (selection.primary) f.setValue(c === MIXED ? null : c);
   }
 }

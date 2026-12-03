@@ -145,17 +145,19 @@ label.inline { display: inline-flex; align-items: center; gap: 4px; white-space:
 .trow input.rename { flex: 1; height: 16px; padding: 0 2px; }
 .trow.hidden-part .name { opacity: 0.45; font-style: italic; }
 .tnode.collapsed > .tchildren { display: none; }
-.group-list { max-height: 28%; overflow: auto; padding: 3px 0; flex: none; }
+.group-list { padding: 3px 0; }
 .grow-item { display: flex; align-items: center; gap: 3px; padding: 1px 0; }
 .grow-item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grow-item .count { font: var(--mono); color: var(--muted); }
 
 /* --- tabs --- */
-.tabs { display: flex; gap: 0; padding: 2px 2px 0; flex: none; }
-.tab { box-shadow: var(--tab); padding: 2px 6px 3px; min-height: 19px; margin-top: 2px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0; padding: 2px 2px 0; flex: none; }
+.tab { box-shadow: var(--tab); padding: 2px 6px 3px; min-height: 19px; margin-top: 2px; flex: 1 1 auto; }
 .tab[aria-selected="true"] { margin-top: 0; min-height: 21px; padding: 3px 8px 4px; position: relative; z-index: 1; margin-bottom: -1px; background: var(--face); }
 .tab:active:not(:disabled) { box-shadow: var(--tab); padding: 2px 6px 3px; }
-.tab-page { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; box-shadow: var(--raised); border-radius: var(--radius); }
+.tab-page { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 6px; box-shadow: var(--raised); border-radius: var(--radius); min-height: 0; }
+.tab-page#tab-parts { display: flex; flex-direction: column; overflow: hidden; padding: 4px; }
+.tab-page#tab-parts .tree { min-height: 0; }
 
 /* --- group boxes and fields --- */
 fieldset { border: 1px solid var(--shadow); border-radius: var(--radius); box-shadow: 1px 1px var(--hi), inset 1px 1px var(--hi); margin: 0 0 8px; padding: 4px 6px 6px; min-width: 0; max-width: 100%; }
@@ -326,12 +328,47 @@ table.keys td:first-child { font-weight: bold; white-space: nowrap; }
 #explodeNum { width: 46px; text-align: right; }
 #btnPlay { min-width: 54px; }
 
-/* --- BOM table (BomPanel) --- */
-.bom-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.bom-table th { text-align: left; font-weight: bold; font-size: 10px; padding: 1px 2px; }
-.bom-table td { padding: 1px; }
-.bom-table input[type="text"] { width: 100%; box-sizing: border-box; padding: 2px 3px; }
-.bom-table input.auto { color: var(--muted); }
-.bom-table .c-no, .bom-table .c-qty { width: 15%; }
-.bom-table .c-act { width: 38px; }
-.bom-table button.small { padding: 0 3px; min-width: 0; }
+
+/* --- fold: click a legend to hide the box --- */
+fieldset > legend[data-fold] { cursor: pointer; user-select: none; }
+fieldset > legend[data-fold]::before { content: ''; display: inline-block; margin-right: 5px; vertical-align: middle;
+  border: 4px solid transparent; border-top: 5px solid currentColor; border-bottom-width: 0; }
+fieldset.folded > legend[data-fold]::before { border: 4px solid transparent; border-left: 5px solid currentColor; border-right-width: 0; }
+fieldset.folded > :not(legend) { display: none; }
+fieldset.folded { padding-bottom: 2px; }
+legend:focus-visible { outline: 1px dotted var(--focus); }
+
+/* --- number fields fill the free width of a row --- */
+.field .ctl { flex-wrap: wrap; }
+.field .ctl label.inline, .btn-row label.inline { white-space: normal; }
+.field .ctl > .numfield { flex: 1 1 100px; }
+.field .ctl > .numfield input { flex: 1 1 40px; width: 40px; }
+.field.wide { grid-template-columns: minmax(0, 1fr); }
+.field.wide input[type="range"] { width: 100%; }
+
+/* --- Explode tab: sequence table --- */
+.seq-list { max-height: 260px; overflow-y: auto; overflow-x: hidden; background: var(--window); color: var(--wtext); }
+.seq-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 4px; align-items: center; padding: 3px 4px; border-bottom: 1px solid var(--line, var(--shadow)); }
+.seq-row .name { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
+.seq-row > .numfield:nth-of-type(1) { grid-column: 2; justify-self: end; }
+.seq-row select { min-width: 0; width: 100%; }
+.seq-row.selected { background: var(--sel); color: var(--seltext); }
+.seq-row.selected select, .seq-row.selected input { color: var(--wtext); }
+.seq-row .numfield { max-width: 100%; }
+.seq-row .numfield input { flex: 1 1 30px; width: 30px; }
+.seq-row > .numfield:nth-of-type(2) { min-width: 0; }
+
+/* --- BOM list (left pane) --- */
+.bom-head, .bom-item { display: grid; grid-template-columns: 34px minmax(0, 1fr) 34px auto; gap: 2px 3px; align-items: center; }
+.bom-head { font-size: 10px; font-weight: bold; padding: 0 2px; }
+.bom-item { padding: 3px 2px; border-bottom: 1px solid var(--line, var(--shadow)); }
+.bom-item input[type="text"] { width: 100%; min-width: 0; padding: 2px 3px; }
+.bom-item input.auto { color: var(--muted); }
+.bom-item input.bom-no, .bom-item input.bom-qty { text-align: right; }
+.bom-item button.small { padding: 0 4px; min-width: 0; }
+.bom-desc { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
+.bom-cap { font-size: 10px; color: var(--muted); flex: none; }
+.bom-cols { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 2px 0 4px; }
+.bom-cols-cap { margin-bottom: 0; }
+.field .ctl > .numfield.compact { flex: 0 0 auto; }
+.numfield.compact input { flex: none; width: 44px; }

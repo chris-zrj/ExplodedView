@@ -76,7 +76,6 @@ export class CalloutPanel {
       { kind: 'px', value: G.grid ?? 8, min: 1, max: 100, step: 1 });
     fsP.append(field('Snap', h('label', { class: 'inline' }, snap, 'On'), grid));
     fsP.append(h('div', { class: 'note' }, 'Ctrl+click callouts to select more than one. Align needs 2, Distribute needs 3. Arrange moves the selected callouts, or else all callouts with an automatic place. Snap: to the grid and to the left and top edges of other callouts. Hold Alt while you drag for no snap.'));
-    this.el.append(fsP);
 
     // ---- List
     const fsL = h('fieldset', {}, h('legend', {}, `List (${list.length})`));
@@ -97,7 +96,7 @@ export class CalloutPanel {
       box.append(row);
     }
     fsL.append(box);
-    this.el.append(fsL);
+    this.el.append(fsL, fsP);
 
     // ---- Global style
     const set = (label, patch) => app.setGlobal(label, 'labels', patch);
@@ -133,6 +132,11 @@ export class CalloutPanel {
     fsLd.append(field('Width', gnum('Leader width', 'leaderWidth', { kind: 'px', value: G.leaderWidth, min: 0.5, max: 8 })));
     fsLd.append(field('End', select(/** @type {any} */ (ENDS), G.end, (v) => set('Leader end', { end: v }))));
     this.el.append(fsLd);
+
+    // A callout that you clicked in the view: show its row in the list.
+    const reveal = app._revealCallout;
+    app._revealCallout = null;
+    if (reveal) /** @type {HTMLElement|null} */ (this.el.querySelector(`.grow-item[data-callout="${reveal}"]`))?.scrollIntoView({ block: 'nearest' });
   }
 }
 
