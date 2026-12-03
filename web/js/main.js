@@ -856,7 +856,7 @@ export class App {
   arrangeCallouts() {
     const items = this.annotations.layout();
     const sel = this.calloutSel.size > 0;
-    const boxes = items.map((it) => ({ x: it.x, y: it.y, w: it.w, h: it.h, movable: sel ? this.calloutSel.has(it.id) : !it.c.off && !it.c.free }));
+    const boxes = items.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: sel ? this.calloutSel.has(it.id) : !it.c.off && !it.c.free }));
     const pos = arrangeBoxes(boxes);
     /** @type {Change[]} */
     const ch = [];

@@ -12,9 +12,10 @@ import { fontStack } from './fonts.js';
  * One laid-out callout (CSS pixels, relative to the canvas).
  * anchors: visible targets (i = index in callout.targets). gx, gy: centroid of the anchors.
  * cx, cy: box center; dx, dy: box center minus centroid. st: global style with the callout's own style on top.
+ * qty: "4X" next to a balloon; qw: its width (with the gap).
  * @typedef {{id: string, c: Callout, anchors: {i: number, partId: string, ax: number, ay: number}[],
  *   x: number, y: number, w: number, h: number, cx: number, cy: number, gx: number, gy: number, dx: number, dy: number,
- *   lines: string[], font: string, size: number, style: string, leader: string, st: any, qty: string}} CalloutItem
+ *   lines: string[], font: string, size: number, style: string, leader: string, st: any, qty: string, qw: number}} CalloutItem
  */
 
 const PAD_X = 5, PAD_Y = 3;
@@ -112,8 +113,9 @@ export class Annotations {
       }
       if (!anchors.length) { gx = cx; gy = cy; }
       const qty = c.style === 'balloon' && G.balloonQty !== false && c.targets.length > 1 ? `${c.targets.length}X` : '';
+      const qw = qty ? Math.ceil(this.measure.measureText(qty).width) + 4 : 0;
       out.push({ id: c.id, c, anchors, x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, gx, gy, dx: cx - gx, dy: cy - gy,
-        lines, font, size, style: c.style, leader: c.leader, st, qty });
+        lines, font, size, style: c.style, leader: c.leader, st, qty, qw });
     }
     return out;
   }
