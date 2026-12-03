@@ -4,6 +4,7 @@ import { Viewer } from './scene.js';
 import { Annotations } from './annotations.js';
 import { ViewCube } from './viewCube.js';
 import { colorField } from './ui/colorField.js';
+import { getNudgeMm, setNudgeMm, setLengthUnit } from './ui/numField.js';
 import { distinctColors } from './colors.js';
 import { CommandStack, SetPropsCommand } from './commands.js';
 import { AxisDragController, axisFromFace, axisFromTwoPoints } from './axisDrag.js';
@@ -240,6 +241,7 @@ export class App {
   _setModel(model) {
     this._cancelPick();
     this.model = model;
+    setLengthUnit(model?.units);
     this.stack.clear();
     this.selection.ids.clear();
     this.selection.primary = null;
@@ -881,6 +883,8 @@ export class App {
     $('btnHide').addEventListener('click', () => this.setVisible([...this.selection.ids], false));
     $('btnIsolate').addEventListener('click', () => this.isolate());
     $('btnGhost').addEventListener('click', () => this._toggleGhost());
+    $('nudge').value = String(getNudgeMm());
+    $('nudge').addEventListener('change', () => { setNudgeMm(Number($('nudge').value)); this._schedulePanels(); });
     $('btnGroup').addEventListener('click', () => this.createGroup());
     $('treeFilter').addEventListener('input', () => this.tree.filter($('treeFilter').value));
   }
