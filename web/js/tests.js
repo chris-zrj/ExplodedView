@@ -933,6 +933,19 @@ test('numField: min/max clamp and units refused in non-length fields', () => {
   assert(f.input.classList.contains('invalid'), 'unit accepted in a px field');
 });
 
+test('numField: display is rounded to the 0.1 mm grid, the value keeps full precision; mixed shows the placeholder', () => {
+  setLengthUnit('mm');
+  const log = [];
+  const f = numField({ value: -78.0037, kind: 'length', onCommit: (v) => log.push(v) });
+  assert(f.input.value === '-78', f.input.value);
+  f.input.focus(); f.input.blur();
+  assert(log.length === 0, 'leaving an unchanged field must not commit');
+  f.setValue(12.3456);
+  assert(f.input.value === '12.3', f.input.value);
+  const m = numField({ value: null, mixed: true, kind: 'length' });
+  assert(m.input.value === '' && m.input.placeholder === '—', m.input.placeholder);
+});
+
 // ---- misc ----------------------------------------------------------------------------------
 test('screenshot file name format', () => {
   const n = shotFileName('my part.step', new Date(2026, 0, 2, 3, 4, 5));
