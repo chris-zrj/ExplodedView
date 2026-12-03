@@ -242,47 +242,68 @@ async def main():
         st_ = await pg.evaluate("[app.model.groups.size, app.model.parts[0].color, app.stack.undoList.length, app.stack.redoList.length, app.stack.undoList.map(c=>c.label).join(',')]")
         check("redo all returns to the last state", st_[0] == 1 and st_[1] == '#1122aa', st_)
 
-        # --- labels: show, drag, anchor drag, edit text
-        await pg.evaluate("app.viewer.setView('iso'); app.selection.clear()")
+        # --- callouts: label selected, drag (free and snapped), click -> Callout box, anchor drag, edit text
+        await pg.evaluate("app.viewer.setView('iso'); app.selection.clear(); app.showTab('part')")
         shaft = await pg.evaluate("app.model.parts.find(p=>p.name==='shaft').id")
-        await pg.evaluate(f"app.markLabels(['{shaft}'], true)")
+        await pg.evaluate(f"app.selection.set(['{shaft}']); app.labelSelected(); app.clearCallout(); app.selection.clear()")
         await pg.wait_for_timeout(200)
-        it = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return it && [r.left + it.x + it.w/2, r.top + it.y + it.h/2, it.dx, it.dy]; }})()")
-        check("label shows for a marked part", it is not None)
-        await pg.mouse.move(it[0], it[1]); await pg.mouse.down()
-        for k in range(1, 9):
-            await pg.mouse.move(it[0] + 5 * k, it[1] + 4 * k)
-        await pg.mouse.up()
-        lab = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
-        cam_same = await pg.evaluate("app.stack.undoList.at(-1).label")
-        check("drag a label moves only the label (one undo step)", abs(lab["dx"] - (it[2] + 40)) < 1.5 and abs(lab["dy"] - (it[3] + 32)) < 1.5 and cam_same == "Move label", [lab["dx"], lab["dy"], cam_same])
-        # anchor drag: the part is selected now (click on label selects); drag the anchor square onto the top plate area of the shaft
-        anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.ax, r.top + it.ay]; }})()")
-        sel_now = await pg.evaluate("[...app.selection.ids]")
+        cid = await pg.evaluate("app.model.globals.callouts.at(-1).id")
+        item_js = f"(() => {{ const it = app.annotations.items.find(i => i.id === '{cid}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return it && [r.left + it.x + it.w/2, r.top + it.y + it.h/2, it.dx, it.dy, it.x, it.y, it.lines.join('|')]; }})()"
+        it = await pg.evaluate(item_js)
+        check("Label selected: callout shows for the part", it is not None and it[6] == "shaft", it)
+
+        async def drag(x0, y0, dx, dy, steps=8, alt=False):
+            if alt:
+                await pg.keyboard.down("Alt")
+            await pg.mouse.move(x0, y0); await pg.mouse.down()
+            for k in range(1, steps + 1):
+                await pg.mouse.move(x0 + dx * k / steps, y0 + dy * k / steps)
+            await pg.mouse.up()
+            if alt:
+                await pg.keyboard.up("Alt")
+        await drag(it[0], it[1], 40, 32, alt=True)
+        off = await pg.evaluate(f"app.model.calloutById('{cid}').off")
+        last = await pg.evaluate("app.stack.undoList.at(-1).label")
+        check("drag a callout with Alt moves only the callout, free (one undo step)", off is not None and abs(off[0] - (it[2] + 40)) < 1.5 and abs(off[1] - (it[3] + 32)) < 1.5 and last == "Move callout", [off, it[2:4], last])
+        it = await pg.evaluate(item_js)
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await drag(it[0], it[1], 13, 9)
+        it2 = await pg.evaluate(item_js)
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        check("drag a callout snaps its corner to the 8 px grid (one undo step)", abs(it2[4] / 8 - round(it2[4] / 8)) < 1e-3 and abs(it2[5] / 8 - round(it2[5] / 8)) < 1e-3 and n1 == n0 + 1, [it2[4], it2[5], n1 - n0])
+        it = it2
+        await pg.mouse.click(it[0], it[1])
+        await pg.wait_for_timeout(250)
+        foc = await pg.evaluate(f"""[app.tab, document.activeElement && document.activeElement.tagName, !!(document.activeElement && document.activeElement.closest('#calloutBox')),
+            app.callout === '{cid}', [...app.selection.ids].join(',') === '{shaft}']""")
+        check("click on a callout opens the Callout box with the text box focused (its part selected)", foc == ["part", "TEXTAREA", True, True, True], foc)
+        # anchor drag: the callout is selected now; drag its anchor square onto the top of the shaft
+        await pg.evaluate("document.activeElement.blur()")
+        anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.id === '{cid}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.anchors[0].ax, r.top + it.anchors[0].ay]; }})()")
         target = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{shaft}'); return ({scr})([p.center[0], p.center[1] - 9.9, p.center[2] + 40]); }})()")
-        await pg.mouse.move(*anc); await pg.mouse.down()
-        for k in range(1, 11):
-            await pg.mouse.move(anc[0] + (target[0] - anc[0]) * k / 10, anc[1] + (target[1] - anc[1]) * k / 10)
-        await pg.mouse.up()
-        lab2 = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
-        check("drag the anchor puts it on the part surface", sel_now == [shaft] and lab2["anchor"] is not None, lab2["anchor"])
-        await pg.mouse.click(it[0] + 40, it[1] + 32)
-        await pg.wait_for_timeout(200)
-        foc = await pg.evaluate("[app.tab, document.activeElement && document.activeElement.tagName, document.activeElement && document.activeElement.closest('#labelBox') !== null]")
-        check("click on a label opens its text in the Part tab", foc == ["part", "TEXTAREA", True], foc)
+        await drag(anc[0], anc[1], target[0] - anc[0], target[1] - anc[1], steps=10)
+        c_ = await pg.evaluate(f"app.model.calloutById('{cid}')")
+        it3 = await pg.evaluate(item_js)
+        check("drag the anchor puts it on the part surface; the box stays", c_["targets"][0]["anchor"] is not None and abs(it3[4] - it[4]) < 1 and abs(it3[5] - it[5]) < 1
+              and await pg.evaluate("app.stack.undoList.at(-1).label") == "Move callout anchor", [c_["targets"], it3[4:6], it[4:6]])
+        await pg.mouse.click(it[0], it[1])
+        await pg.wait_for_timeout(250)
         await pg.keyboard.press("Control+a")
         await pg.keyboard.type("Main shaft")
         await pg.wait_for_timeout(150)
-        live = await pg.evaluate(f"app.annotations.items.find(i => i.partId === '{shaft}').lines.join('|')")
+        live = await pg.evaluate(f"app.annotations.items.find(i => i.id === '{cid}').lines.join('|')")
         await pg.keyboard.press("Enter")
         await pg.keyboard.type("Ø20")
+        nt = await pg.evaluate("app.stack.undoList.length")
         await pg.evaluate("document.activeElement.blur()")
-        txt = await pg.evaluate(f"app.model.partById.get('{shaft}').label.text")
-        check("label text updates while typing; 2 lines kept on leave", live == "Main shaft" and txt == "Main shaft\nØ20", [live, txt])
+        txt = await pg.evaluate(f"app.model.calloutById('{cid}').text")
+        nt2 = await pg.evaluate("app.stack.undoList.length")
+        check("callout text updates while typing; 2 lines kept on leave (one undo step)", live == "Main shaft" and txt == "Main shaft\nØ20" and nt2 == nt + 1, [live, txt, nt2 - nt])
         await pg.evaluate("app.setGlobal('bw', 'labels', {borderWidth: 3})")
-        check("label box line weight", await pg.evaluate("app.model.globals.labels.borderWidth") == 3)
+        check("callout box line weight", await pg.evaluate("app.model.globals.labels.borderWidth") == 3)
+        await pg.evaluate("app.clearCallout()")
 
-        # --- screenshots (labels are in the PNG)
+        # --- screenshots (callouts are in the PNG)
         async def shot(scale, transparent, labels=True):
             await pg.evaluate(f"""async () => {{ const c = app.capture; c.scale.value = '{scale}'; c.transparent.checked = {str(transparent).lower()};
               c.labels.checked = {str(labels).lower()}; await c.capture(); }}""")
@@ -298,7 +319,7 @@ async def main():
         s1 = await shot(2, True)
         check("2x screenshot = 2 x canvas pixel size", s1["bw"] == 2 * s1["cw"] and s1["bh"] == 2 * s1["ch"], [s1["bw"], s1["cw"]])
         check("transparent screenshot has real alpha", s1["colorType"] == 6 and s1["a0"] > 1000 and s1["a255"] > 1000)
-        check("label box is in the screenshot (white fill)", s1["labelPx"][:3] == [255, 255, 255] and s1["labelPx"][3] == 255, s1["labelPx"])
+        check("callout box is in the screenshot (white fill)", s1["labelPx"][:3] == [255, 255, 255] and s1["labelPx"][3] == 255, s1["labelPx"])
         s2 = await shot(1, False, labels=False)
         check("solid screenshot: no transparent pixels", s2["a0"] == 0 and s2["bw"] == s2["cw"])
         check("file name <model>_<YYYYMMDD-HHMMSS>.png", re.fullmatch(r"sample_assembly_\d{8}-\d{6}\.png", s2["name"]) is not None, s2["name"])
@@ -312,6 +333,50 @@ async def main():
         await pg.keyboard.press("p")
         await pg.wait_for_timeout(300)
         check("shortcut P captures", await pg.evaluate("app.capture.shots.length") == 3)
+
+        # --- callouts: 4 bolts, branch, Ctrl+click + Align, Delete key, old v2 session
+        await pg.evaluate("""() => { const b = app.model.parts.filter(p => p.srcName.startsWith('bolt')).map(p => p.id);
+            app.setGlobal('st', 'labels', {box: 'box'}); app.selection.set(b); app.labelSelected(); }""")
+        await pg.wait_for_timeout(200)
+        bc = await pg.evaluate("""(() => { const c = app.model.globals.callouts.at(-1); const it = app.annotations.items.find(i => i.id === c.id);
+            return [app.model.globals.callouts.length, c.targets.length, it && it.anchors.length, it && it.lines.join('|'), c.id]; })()""")
+        check("Label selected with 4 bolts: one callout with 4 leaders, text 4X <name>", bc[0] == 2 and bc[1] == 4 and bc[2] == 4 and bc[3] == "4X bolt_M10x90", bc)
+        bid = bc[4]
+        await pg.evaluate(f"app.setCallout('{bid}', 'leader', 'branch', 'Callout leader')")
+        await pg.wait_for_timeout(150)
+        check("branch leader: still 4 anchors", await pg.evaluate(f"app.annotations.items.find(i => i.id === '{bid}').anchors.length") == 4)
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.showTab('callouts')")
+        await pg.wait_for_timeout(200)
+        pts = await pg.evaluate(f"""['{cid}', '{bid}'].map(id => {{ const it = app.annotations.items.find(i => i.id === id); const r = app.viewer.renderer.domElement.getBoundingClientRect();
+            return [r.left + it.x + it.w / 2, r.top + it.y + it.h / 2]; }})""")
+        await pg.mouse.click(*pts[0])
+        await pg.keyboard.down("Control"); await pg.mouse.click(*pts[1]); await pg.keyboard.up("Control")
+        await pg.evaluate("app.showTab('callouts')")  # a plain click opened the Part tab (Callout box)
+        await pg.wait_for_timeout(250)
+        nsel = await pg.evaluate("[...app.calloutSel].sort().join(',')")
+        rows = await pg.evaluate("document.querySelectorAll('#calloutPanel .grow-item.selected').length")
+        await pg.click("#calloutPanel button:has-text('Left')")
+        await pg.wait_for_timeout(150)
+        xs = await pg.evaluate(f"['{cid}', '{bid}'].map(id => app.annotations.items.find(i => i.id === id).x)")
+        check("Ctrl+click selects 2 callouts (rows highlighted); Align left lines up the left edges", nsel == ",".join(sorted([cid, bid])) and rows == 2 and abs(xs[0] - xs[1]) < 0.01, [nsel, rows, xs])
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("Delete")
+        nd = await pg.evaluate("app.model.globals.callouts.length")
+        await pg.keyboard.press("Control+z")
+        nu = await pg.evaluate("app.model.globals.callouts.length")
+        check("Delete key deletes the selected callouts; undo brings them back", nd == 0 and nu == 2, [nd, nu])
+        v2 = await pg.evaluate("""() => { const s = app.saveSession(); s.version = 2; delete s.globals.callouts; s.globals.labels.mode = 'marked'; delete s.globals.labels.show;
+            s.parts.forEach(p => { p.label = {text: null, show: null, dx: null, dy: null, anchor: null, size: null}; });
+            const i = s.parts.findIndex(p => p.name === 'shaft'); s.parts[i].label = {text: 'Old shaft', show: true, dx: 30, dy: -20, anchor: null, size: 14};
+            s.globals.notes = [{id: 'n1', text: 'Old note', parts: ['p0', 'p1'], pos: [0.2, 0.2], show: true}];
+            const n0 = app.stack.undoList.length; app.loadSession(s); app.viewer.render();
+            const cs = app.model.globals.callouts, items = app.annotations.layout();
+            const r = [cs.length, cs.map(c => app.model.calloutText(c)).join('|'), JSON.stringify(cs[0].off), cs[0].size, cs[1].targets.length, JSON.stringify(cs[1].free), items.length,
+              app.stack.undoList.length - n0];
+            app.stack.undo(); return r; }""")
+        check("old v2 session with a label and a note loads as 2 callouts (text, place, size, parts)",
+              v2[0] == 2 and v2[1] == "Old shaft|Old note" and v2[2] == "[30,-20]" and v2[3] == 14 and v2[4] == 2 and v2[5] == "[0.2,0.2]" and v2[6] == 2 and v2[7] == 1, v2)
+        await pg.evaluate("app.showTab('part')")
 
         # --- section: cutaway, caps, pick on a cap, traces clipped
         await pg.evaluate("""() => { app.selection.clear(); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0.6}]);
@@ -440,7 +505,7 @@ async def main():
         rt = await pg.evaluate("""() => { const strip = (o) => { o = JSON.parse(JSON.stringify(o)); delete o.camera; return JSON.stringify(o); };
             app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
             app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
-        check("reset session, then load session restores everything (labels, section, groups)", rt[0] and rt[1], rt)
+        check("reset session, then load session restores everything (callouts, section, groups)", rt[0] and rt[1], rt)
         await pg.evaluate("app.capture.secs.innerHTML = '<option value=1>1</option>'")
         async with pg.expect_download(timeout=20000) as dl2:
             await pg.evaluate("app.capture.record()")
