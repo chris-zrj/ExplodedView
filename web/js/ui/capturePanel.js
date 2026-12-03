@@ -2,8 +2,9 @@
 import { h, field, $ } from './dom.js';
 import { colorField } from './colorField.js';
 import { timingView } from './timing.js';
+import { estimateVideoBytes, formatBytes } from '../videoSize.js';
 import { videoSegments, videoLength, videoValueAt } from '../videoPlan.js';
-import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo, CanceledError } from '../screenshot.js';
+import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo, CanceledError, LIMITS } from '../screenshot.js';
 
 /** @typedef {import('../main.js').App} App */
 /** @typedef {import('../screenshot.js').Shot} Shot */
@@ -44,7 +45,8 @@ export class CapturePanel {
     this.timing = timingView(app, { speedLabel: 'Time', onChange: () => this.showLength() });
     this.secs = this.timing.speed;
     this.secs.dataset.role = 'video-secs';
-    this.lenNote = h('div', { class: 'note' });
+    this.lenNote = h('div', { class: 'note', 'data-role': 'video-length' });
+    this.memNote = h('div', { class: 'note', 'data-role': 'video-big' });
     /** @type {AbortController|null} */ this.abort = null;
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.abort) { e.preventDefault(); e.stopPropagation(); this.cancel(); } }, true);
     this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record WebM'));
@@ -61,16 +63,19 @@ export class CapturePanel {
     this.fpsNote = h('div', { class: 'note' });
     this.loadVideoPrefs();
     this.vformat.addEventListener('change', () => this.formatChanged());
-    for (const el of [this.vfps, this.vscale, this.vtransparent]) el.addEventListener('change', () => this.saveVideoPrefs());
+    for (const el of [this.vfps, this.vscale, this.vtransparent]) el.addEventListener('change', () => { this.saveVideoPrefs(); this.showLength(); });
+    window.addEventListener('resize', () => this.showLength());
     fv.append(field('Format', this.vformat));
     fv.append(field('FPS', this.vfps));
     fv.append(this.fpsNote);
     fv.append(field('Scale', this.vscale));
     fv.append(field('Transparent', h('label', { class: 'inline' }, this.vtransparent, 'No background')));
     this.formatChanged(true);
-    fv.append(this.lenNote);
+    fv.append(this.lenNote, this.memNote);
     fv.append(h('div', { class: 'btn-row' }, this.recBtn));
-    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Explode tab). It uses the overlay options of the Screenshot box. Scale 1x is the size of the 3D view.'));
+    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Explode tab). Time is the Speed of Play: seconds for one motion.'));
+    fv.append(h('div', { class: 'note', 'data-role': 'video-overlay-note' }, 'The video uses the overlay options of the Screenshot box (Output tab): callouts, arrows and traces, section planes, selection highlight.'));
+    fv.append(h('div', { class: 'note' }, 'Scale 1x is the size of the 3D view. Big scales make big files and use more memory.'));
     fv.append(h('div', { class: 'note' }, 'GIF has 256 colors and on/off transparency, so edges on a transparent background are hard. Transparent WebM plays in Chrome, Edge and Firefox. Many players and editors show black.'));
     /** The Video box. The Explode tab shows it. */
     this.videoEl = fv;
@@ -136,7 +141,32 @@ export class CapturePanel {
 
   segments() { return videoSegments(/** @type {'out'|'in'|'both'} */ (this.vmode.value), this.app.playSeconds, this.app.pauseSeconds()); }
 
-  showLength() { this.lenNote.textContent = `Video length: ${+this.videoSeconds().toFixed(2)} s.`; }
+  /** Size of the 3D view in pixels (scale 1x). */
+  viewSize() {
+    const c = this.app.viewer.renderer.domElement, k = this.app.viewer.basePixelRatio();
+    return { width: Math.round(c.clientWidth * k), height: Math.round(c.clientHeight * k) };
+  }
+
+  /** Estimated size and memory use of the video that the settings make. */
+  videoInfo() {
+    const segs = this.segments(), seconds = videoLength(segs);
+    const holds = segs.filter((g) => g.from === g.to);
+    const fps = Number(this.vfps.value), scale = Number(this.vscale.value), format = /** @type {'webm'|'gif'} */ (this.vformat.value);
+    const { width, height } = this.viewSize();
+    const holdSeconds = holds.reduce((a, g) => a + g.dur, 0);
+    const bytes = estimateVideoBytes({ format, fps, scale, width, height, seconds, transparent: this.vtransparent.checked, holdSeconds, holds: holds.length });
+    const pictures = Math.max(2, Math.round((seconds - holdSeconds) * fps) + 1) + holds.length;
+    const raw = width * height * scale * scale * 4 * pictures;
+    return { seconds, bytes, big: raw > (format === 'gif' ? LIMITS.gifKeepBytes : LIMITS.webmKeepBytes), format };
+  }
+
+  showLength() {
+    const i = this.videoInfo();
+    this.lenNote.textContent = `Video length: ${+i.seconds.toFixed(2)} s, about ${formatBytes(i.bytes)} (estimate).`;
+    this.memNote.textContent = !i.big ? '' : i.format === 'gif'
+      ? 'This GIF is big. It takes about 2 times as long to make.'
+      : 'This video is big. It is recorded live, so the timing can be uneven. Use a smaller scale or fewer FPS.';
+  }
 
   loadVideoPrefs() {
     try {
@@ -171,7 +201,7 @@ export class CapturePanel {
     this.fillFps();
     this.fpsNote.textContent = gif && was > 50 ? 'GIF: 50 fps max.' : '';
     if (!this.abort) this.recBtn.textContent = gif ? 'Record GIF' : 'Record WebM';
-    if (!init) this.saveVideoPrefs();
+    if (!init) { this.saveVideoPrefs(); this.showLength(); }
   }
 
   /** True while a video is recorded. */

@@ -814,27 +814,34 @@ async def main():
               tm["video"] == "0.5" and tm["exp"] == "0.5" and tm["expOn"] and tm["expSecs"] == "0.25" and tm["prefs"] == ["0.5", "1", "0.25"], tm)
         check("video length with pause 0.25 s, Speed 0.5 s: both = 1.75 s, one motion = 1 s (note shows it)",
               tm["both"] == 1.75 and tm["out"] == 1 and "1.75 s" in tm["note"], tm)
+        check("video length note shows the estimated size; the overlay note is there",
+              re.search(r"Video length: 1\.75 s, about [\d.]+ (kB|MB) \(estimate\)\.", tm["note"]) is not None
+              and await pg.locator("#explodePanel [data-role=video-overlay-note]").inner_text() == "The video uses the overlay options of the Screenshot box (Output tab): callouts, arrows and traces, section planes, selection highlight.", tm["note"])
         await pg.evaluate("""() => { const c = app.capture; c.vmode.value = 'out'; c.vmode.dispatchEvent(new Event('change')); }""")
         # one motion, Speed 0.5 s, pause 0.25 s = 1.0 s
         async def rec_now(fmt, fps, scale=0.5):
             await pg.evaluate("""([f, r, s]) => { const c = app.capture, set = (el, v) => { el.value = String(v); el.dispatchEvent(new Event('change')); };
                 set(c.vformat, f); set(c.vfps, r); set(c.vscale, s); c.vtransparent.checked = false; c.vtransparent.dispatchEvent(new Event('change')); }""", [fmt, fps, scale])
+            EST[0] = await pg.evaluate("app.capture.videoInfo().bytes")
             async with pg.expect_download(timeout=60000) as d:
                 await pg.evaluate("app.capture.record()")
             dv = await d.value
             path = os.path.join(TMP, dv.suggested_filename)
             await dv.save_as(path)
             return path
+        EST = [0]
         wpp = await rec_now("webm", 30)
         durp = await pg.evaluate("""async (b64) => { const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
             const v = document.createElement('video'); v.src = URL.createObjectURL(new Blob([bin], {type: 'video/webm'}));
             await new Promise((ok) => { v.onloadedmetadata = ok; }); if (!isFinite(v.duration)) { v.currentTime = 1e9; await new Promise((ok) => { v.ontimeupdate = ok; }); }
             return v.duration; }""", b64(wpp))
         check("WebM with pauses (one motion 0.5 s + 2 x 0.25 s): duration is 1 s (+-10 %)", 0.9 <= durp <= 1.1 + 0.04, durp)
+        check("WebM file size is near the estimate (0.5x to 2x)", 0.5 <= os.path.getsize(wpp) / EST[0] <= 2, [os.path.getsize(wpp), EST[0]])
         gpp = await rec_now("gif", 20)
         raw = open(gpp, "rb").read()
         delays = [raw[i + 4] | (raw[i + 5] << 8) for i in range(len(raw) - 7) if raw[i:i + 3] == b"\x21\xf9\x04"]
         check("GIF with pauses: sum of frame delays is the video length (1 s + one frame, +-10 %)", 0.9 <= sum(delays) / 100 <= 1.1 + 0.05, [sum(delays), len(delays)])
+        check("GIF file size is near the estimate (0.5x to 2x)", 0.5 <= os.path.getsize(gpp) / EST[0] <= 2, [os.path.getsize(gpp), EST[0]])
         check("GIF with pauses: the repeated pictures are stored once (fewer frames than the 21 video frames)", len(delays) < 21, len(delays))
         await pg.evaluate("""() => { const c = app.capture; const on = c.videoEl.querySelector('[data-role=pause-on]'); on.checked = false; on.dispatchEvent(new Event('change'));
             c.vformat.value = 'webm'; c.vformat.dispatchEvent(new Event('change')); c.vfps.value = '60'; c.vfps.dispatchEvent(new Event('change')); }""")

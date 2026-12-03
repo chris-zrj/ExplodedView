@@ -101,8 +101,8 @@ buttons, Labels (callouts on or off) and the Nudge step.
 
 - **Part**: axis, offset, color, group and trace line of the selected parts. Above
   them, the Callout box of a selected callout, and "Callouts on this part".
-- **Explode**: the Explode value, Play and its speed, the auto gap, the step
-  table and the video.
+- **Explode**: the Explode value, Play (speed and pause), the auto gap, the video
+  and the step table.
 - **Display**: color scheme and overrides, edges, trace lines, quality and theme.
 - **Camera**: projection, views, model frame, fixed image scale and saved views.
 - **Section**: section planes, slice or cutaway, caps and hatch.
@@ -141,23 +141,47 @@ moved parts as exploded** (Explode tab), or **Set from current place** (Part tab
 for the selection).
 
 **Play** (toolbar button, or the K key) moves the explode value from 0 to 100 %
-and back to 0 % in a loop. One sweep takes 3 seconds by default. Set the speed in
-the Explode tab (0.5 to 120 seconds for one sweep). Click Play again or press K
-to stop. Stopping keeps the value, as one undo step. Undo stops Play and goes
-back to the value from before Play.
+and back to 0 % in a loop. **Speed** (Explode tab) is the time for ONE motion,
+0 to 100 % or 100 to 0 %. The default is 1.5 seconds (0.1 to 60 s), so one loop
+takes 2 x Speed. (Older versions set the time of a full loop. The first time you
+open this version, the app halves your old value, so the pace stays the same.)
+**Pause at 0 % and 100 %** holds the value at both ends for the **Pause time**
+(one value for both ends, 0 to 30 s). Play uses the pause only when the box is
+checked. Speed, the pause box and the pause time are kept in this browser. Click
+Play again or press K to stop. Stopping keeps the value, as one undo step. Undo
+stops Play and goes back to the value from before Play.
+
+The step table (Explode tab, below the Video box) lists the parts and groups that
+you moved or set up, in step order. It has no inner scroll bar: all rows show.
+When parts are selected, only the rows of the selected parts and groups show.
+Steps show from 1. If you type 0 (or less) as a step, the app uses step 1.
 
 The video can play explode and assemble, explode only, or assemble only.
-**Time** is the time for one motion. "Explode, then assemble" has two motions,
-so the video is two times as long (Time 0.5 s gives a 1 s video).
+**Time** in the Video box is the same setting as **Speed** in the Explode box:
+the time for one motion. "Explode, then assemble" has two motions. The pause
+setting is the same too. With the pause on, a video that explodes and assembles
+holds at the start (0 %), at 100 % and at the end (0 %). A video of one motion
+holds at the start and at the end. Example: Speed 0.5 s and Pause 0.25 s make a
+1.75 s video for "Explode, then assemble" (0.25 + 0.5 + 0.25 + 0.5 + 0.25), and a
+1 s video for one motion. The note under the settings shows the length and the
+estimated file size, for example "Video length: 1.75 s, about 0.4 MB (estimate)".
+The estimate comes from the format, FPS, scale, view size, length and
+transparency (`web/js/videoSize.js`). It is good to about 30 %.
 
 **Format** is WebM or GIF. **FPS** is 10 to 30, 60 or 120 for WebM, and 10 to 50
 for GIF (GIF delays are in 1/100 s, so 50 fps is the maximum; the list changes
-when you change the format). **Scale** 1x is the size of the 3D view. 0.5x makes
-smaller files. **No background** makes a transparent video. The video uses the
-overlay options of the Screenshot box (labels, arrows and traces, section planes,
-selection highlight). The app draws every frame one by one, like a screenshot, so
-the length is exact. Your choices are kept in this browser. The GIF is made in
-the browser (`web/js/gif.js`): one 256-color palette, endless loop.
+when you change the format). **Scale** is 0.25x, 0.5x, 0.75x, 1x, 1.5x or 2x.
+1x is the size of the 3D view. Small scales make small files. **No background**
+makes a transparent video. The video uses the overlay options of the Screenshot
+box (Output tab): callouts, arrows and traces, section planes, selection
+highlight. The app draws every frame one by one, like a screenshot, so the length
+is exact. Frames that do not change (the pauses) are drawn once and stored once.
+Your choices are kept in this browser. The GIF is made in the browser
+(`web/js/gif.js`): one 256-color palette, endless loop.
+
+While a video is recorded, the Record button is **Cancel**. Click it, or push Esc,
+to stop. Nothing is saved, the explode value and the view come back, and the
+status says "Recording canceled."
 
 ## Colors
 
@@ -347,7 +371,7 @@ Ctrl+A select all, Delete delete the selected callouts, Esc clear the selection
   trace lines (style: color, width, dashed), session save and load (JSON, also by
   drag and drop), standard views, Fit, camera bookmarks, B-rep edges, section
   planes with caps (slice or cutaway, per-part), axis indicator with six
-  directions, WebM or GIF video of explode and assemble (FPS, scale, transparent), seven themes (Classic light and dark,
+  directions, WebM or GIF video of explode and assemble (speed, pause, FPS, scale 0.25x to 2x, transparent, cancel, size estimate), seven themes (Classic light and dark,
   Modern light and dark, Fluent, Material 3 and Liquid glass).
 - Quality: smooth, antialiased edge lines (fat lines), no lines inside fillets
   and chamfers (only B-rep face borders), tangent edges on/off, mesh quality
@@ -377,13 +401,17 @@ web/js/session.js           session JSON save/load and migration of versions 1 a
 web/js/scene.js             three.js viewer
 web/js/screenshot.js        PNG capture, clipboard, ZIP, frame-by-frame video (WebM, GIF)
 web/js/gif.js               GIF89a encoder (median cut, LZW)
+web/js/play.js              Play loop (Speed, pause) and the Play speed pref
+web/js/videoPlan.js         video timing: segments and explode value at a time
+web/js/videoSize.js         estimated video file size
 web/js/selection.js         selection state
 web/js/themes.js            theme list and background colors
 web/js/main.js              app wiring (App class), keys, menus, Play
 web/js/ui/numField.js       number field component ([−] [+], Shift, Alt, units)
 web/js/ui/calloutPanel.js   Callouts tab, Callout box and "Callouts on this part"
 web/js/ui/bomPanel.js       BOM tab (editable items and table options)
-web/js/ui/explodePanel.js   Explode tab (value, Play, steps, video)
+web/js/ui/explodePanel.js   Explode tab (value, Play, video, step table)
+web/js/ui/timing.js         Speed and pause fields (Explode tab and Video box)
 web/js/ui/fold.js           folding of the boxes in the panels (kept per browser)
 web/js/ui/*.js              menu bar, tabs, tree, panels, color drop-down, update dialog
 web/icon.png, web/icon.ico  app icon (made by tools/make_icon.py)
@@ -414,7 +442,7 @@ file hash is not the same as the committed copy.
 
 ## Tests
 
-- `python run.py --tests` runs about 80 unit tests in the browser. They cover the
+- `python run.py --tests` runs about 100 unit tests in the browser. They cover the
   axis-drag math, PCA and snap, rigid match (repeated parts), B-rep edges, hex
   colors, colors (scheme, group overrides and migration), callouts (text,
   placeholders, automatic place, snap, align, distribute, arrange), migration of
@@ -423,7 +451,7 @@ file hash is not the same as the committed copy.
   positions and grid, hatch defaults, per-part traces, ASME patterns, view cube
   regions, explode distances and steps, auto gap, outline normals, newer session
   files, groups and file names.
-- `tools/e2e_check.py` runs about 130 checks in headless Chrome with the real UI.
+- `tools/e2e_check.py` runs about 160 checks in headless Chrome with the real UI.
   They cover load by drop, bad file error, mouse drag on the axis (GPU pick),
   reset, opacity, the color drop-down, color schemes, undo and redo, callouts
   (create, drag, anchor drag, text, style, balloons, selection), the BOM tab and
@@ -516,12 +544,17 @@ A session file has a `version` (now 3). The rules:
 - Copy to clipboard needs browser support for PNG (Chrome and Edge: yes).
 - WebM needs MediaRecorder (Chrome, Edge, Firefox; not Safari).
 - GIF has 256 colors and on/off transparency (a pixel is clear or full). Edges on a
-  transparent background are hard. GIF files are big for long videos; use 0.5x.
+  transparent background are hard. GIF files are big for long videos; use a smaller scale.
 - Transparent WebM plays in Chrome, Edge and Firefox. Many players and editors
   show black.
-- The app keeps all video frames in memory before it records WebM (up to about
-  500 MB). A longer or bigger video renders while it records, and then a slow
-  computer can make the video longer than set.
+- WebM: the app keeps all different frames in memory as bitmaps (up to about
+  500 MB) before it records. A longer or bigger video renders while it records,
+  and then a slow computer can make the video longer than set. The note in the
+  Video box warns you.
+- GIF: the app keeps the frames in memory up to about 256 MB. A bigger GIF (for
+  example scale 2x) keeps only a sample of every frame for the palette, then
+  renders every frame a second time to encode it. That takes about 2 times as long
+  and uses little memory.
 - Speed: with 201 parts and edges on, one frame takes about 3 ms and one click
   (pick) about 3 ms in software OpenGL (no GPU, headless test). A normal GPU is
   faster. This was not measured on a real GPU.

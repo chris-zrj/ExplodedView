@@ -21,6 +21,7 @@ import { bomItems, setOverride, renumber, defaultBom, normalizeBom } from './bom
 import { autoPlace, placeAuto, branchJunction } from './annotations.js';
 import { PlayRun, playOffset, playValue, playCycle, loadPlaySpeed } from './play.js';
 import { videoSegments, videoLength, videoValueAt } from './videoPlan.js';
+import { estimateVideoBytes, formatBytes } from './videoSize.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
@@ -1161,6 +1162,23 @@ test('GIF: frame by frame with a sample palette gives the same pictures as all f
   const all = await encodeGif({ width: 4, height: 4, frames: fr, fps: 10 });
   const one = await encodeGif({ width: 4, height: 4, count: 3, samples: fr, getFrame: async (k) => fr[k], fps: 10 });
   assert(all.length === one.length && all.every((b, i) => b === one[i]), 'same bytes');
+});
+
+test('Video size estimate: grows with scale, FPS and length; GIF stores pauses once; transparent WebM is bigger', () => {
+  const base = { format: 'gif', fps: 10, scale: 1, width: 743, height: 518, seconds: 2 };
+  const g = estimateVideoBytes(base);
+  assert(g > 200e3 && g < 350e3, 'GIF 1x 10 fps 2 s about 270 kB: ' + g);
+  assert(estimateVideoBytes({ ...base, scale: 2 }) > 2 * g && estimateVideoBytes({ ...base, fps: 20 }) > 1.8 * g && estimateVideoBytes({ ...base, seconds: 4 }) > 1.9 * g, 'monotonic');
+  assert(estimateVideoBytes({ ...base, seconds: 3, holdSeconds: 1, holds: 2 }) < estimateVideoBytes({ ...base, seconds: 3 }), 'GIF pauses are stored once');
+  assert(estimateVideoBytes({ ...base, transparent: true }) < g, 'transparent GIF is a little smaller');
+  const w = { ...base, format: 'webm', fps: 30 }, wb = estimateVideoBytes(w);
+  assert(wb > 300e3 && wb < 450e3, 'WebM 1x 30 fps 2 s about 375 kB: ' + wb);
+  assert(estimateVideoBytes({ ...w, transparent: true }) > 1.3 * wb && estimateVideoBytes({ ...w, scale: 0.5 }) < 0.6 * wb, 'transparent bigger, half scale smaller');
+  assert(estimateVideoBytes({ ...w, seconds: 3, holdSeconds: 1, holds: 2 }) < estimateVideoBytes({ ...w, seconds: 3 }), 'WebM pauses cost less');
+  assert(Number.isFinite(estimateVideoBytes({ ...w, seconds: 0, width: 0, height: 0 })), 'no NaN for empty input');
+});
+test('formatBytes: kB and MB', () => {
+  assert(formatBytes(120000) === '120 kB' && formatBytes(400000) === '400 kB' && formatBytes(1750000) === '1.8 MB' && formatBytes(25e6) === '25 MB' && formatBytes(10) === '1 kB');
 });
 
 // ---- report --------------------------------------------------------------------------------
