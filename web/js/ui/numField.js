@@ -44,6 +44,8 @@ export const nudgeInModelUnits = () => nudgeMm / mmPerUnit(modelUnit);
  * @property {boolean} [allowEmpty] empty input commits null
  * @property {(v: number|null) => void} [onPreview] while the button repeats
  * @property {(v: number|null) => void} [onCommit]
+ * @property {(d: number) => void} [onPreviewDelta] mixed field: [-]/[+] step each item by d from its own value (needs mixed)
+ * @property {(d: number) => void} [onCommitDelta]
  * @property {() => void} [onCancel] go back after a preview
  */
 
@@ -111,9 +113,21 @@ export function numField(o) {
 
   // ---- buttons
   let startCur = cur;
+  let deltaAcc = 0;
+  /** Mixed field with delta handlers and nothing typed: the buttons step each item from its own value. */
+  const deltaMode = () => !!o.mixed && cur === null && !!o.onPreviewDelta && input.value === input.defaultValue;
+  let inDelta = false;
   /** @param {number} dir @param {MouseEvent|PointerEvent} e */
   const nudge = (dir, e) => {
     const mult = e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+    if (deltaMode()) {
+      inDelta = true;
+      deltaAcc = round(deltaAcc + dir * stepOf() * mult);
+      previewing = true;
+      o.onPreviewDelta?.(deltaAcc);
+      return;
+    }
+    inDelta = false;
     const typed = input.value !== input.defaultValue ? read() : cur;
     const from = typed ?? 0;
     cur = clamp(round(from + dir * stepOf() * mult));
@@ -128,13 +142,13 @@ export function numField(o) {
       clearTimeout(t1); clearInterval(t2); t1 = t2 = null;
       if (!previewing) return;
       previewing = false;
-      if (cur !== startCur) o.onCommit?.(cur); else o.onCancel?.();
+      if (inDelta) { if (deltaAcc !== 0) o.onCommitDelta?.(deltaAcc); else o.onCancel?.(); } else if (cur !== startCur) o.onCommit?.(cur); else o.onCancel?.();
     };
     b.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       try { b.setPointerCapture(e.pointerId); } catch { /* no capture */ }
-      startCur = cur;
+      startCur = cur; deltaAcc = 0;
       nudge(dir, e);
       t1 = setTimeout(() => { t2 = setInterval(() => nudge(dir, e), 80); }, 400);
     });
@@ -142,7 +156,7 @@ export function numField(o) {
     b.addEventListener('pointercancel', stop);
     b.addEventListener('lostpointercapture', stop);
     // Keyboard (Enter or Space on the button): one step, one undo step.
-    b.addEventListener('click', (e) => { if (e.detail === 0) { startCur = cur; nudge(dir, e); stop(); } });
+    b.addEventListener('click', (e) => { if (e.detail === 0) { startCur = cur; deltaAcc = 0; nudge(dir, e); stop(); } });
     return b;
   };
   const el = /** @type {any} */ (h('span', { class: 'numfield' },
@@ -160,8 +174,10 @@ export function numField(o) {
  * @param {string} label undo label
  * @param {(v: number|null) => any[]} make changes for a value
  * @param {NumFieldOpts} o
+ * @param {(d: number) => any[]} [makeDelta] mixed fields: changes that step each item by d from its own value
  */
-export function liveNum(app, label, make, o) {
+export function liveNum(app, label, make, o, makeDelta) {
   const le = app.liveEdit(label);
-  return numField({ ...o, onPreview: (v) => le.preview(make(v)), onCommit: (v) => le.commit(make(v)), onCancel: le.cancel });
+  return numField({ ...o, onPreview: (v) => le.preview(make(v)), onCommit: (v) => le.commit(make(v)), onCancel: le.cancel,
+    ...(makeDelta ? { onPreviewDelta: (d) => le.preview(makeDelta(d)), onCommitDelta: (d) => le.commit(makeDelta(d)) } : {}) });
 }

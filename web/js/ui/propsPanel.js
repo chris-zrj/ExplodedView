@@ -86,9 +86,12 @@ export class PropsPanel {
       h('button', { title: 'Click two points on the model', onclick: () => app.startPick('points') }, 'Axis by 2 points'),
       h('button', { title: 'Click a flat face (normal) or a round face (center axis)', onclick: () => app.startPick('face') }, 'Axis from face')));
     // One typed or nudged value sets the offset of all selected units. Different values show empty ("—").
+    // Values at render time: the delta steps are relative to these (a live preview changes the model under us).
+    const base0 = new Map(units.map((x) => [x.id, x.offset]));
     const offC = common(units.map((x) => x.offset));
     const off = liveNum(app, 'Set offset', (v) => units.map((x) => ({ ...uref(x), key: 'offset', value: v })),
-      { kind: 'length', value: offC === MIXED ? null : offC, mixed: offC === MIXED });
+      { kind: 'length', value: offC === MIXED ? null : offC, mixed: offC === MIXED },
+      (d) => units.map((x) => ({ ...uref(x), key: 'offset', value: base0.get(x.id) + d })));
     off.dataset.role = 'offset';
     fsMove.append(field('Offset', off));
     const tr = mixedSelect([['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']],
@@ -108,13 +111,17 @@ export class PropsPanel {
     ex.addEventListener('change', () => app.setExplodeMode(units, ex.value));
     fsEx.append(field('Mode', ex));
     const tgt = common(units.map((x) => model.explodeTarget(x)));
+    const baseT = new Map(units.map((x) => [x.id, model.explodeTarget(x)]));
     const dist = liveNum(app, 'Explode distance', (v) => units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: v }]),
-      { kind: 'length', value: tgt === MIXED ? null : tgt, mixed: tgt === MIXED, title: 'Signed distance along the axis at Explode 100 %' });
+      { kind: 'length', value: tgt === MIXED ? null : tgt, mixed: tgt === MIXED, title: 'Signed distance along the axis at Explode 100 %' },
+      (d) => units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: baseT.get(x.id) + d }]));
     fsEx.append(field('Distance', dist));
     // Shown from 1; stored from 0.
     const stepC = common(units.map((x) => x.explodeStep || 0));
+    const baseS = new Map(units.map((x) => [x.id, x.explodeStep || 0]));
     const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.max(0, Math.round(v ?? 1) - 1) })),
-      { kind: 'int', value: stepC === MIXED ? null : stepC + 1, mixed: stepC === MIXED, min: 1, max: 100, title: 'Order: step 1 moves first, then step 2, ...' });
+      { kind: 'int', value: stepC === MIXED ? null : stepC + 1, mixed: stepC === MIXED, min: 1, max: 100, title: 'Order: step 1 moves first, then step 2, ...' },
+      (d) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.min(99, Math.max(0, baseS.get(x.id) + Math.round(d))) })));
     fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()}`)));
     fsEx.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Drag the part where it should be when exploded, then click: that place becomes its exploded place', onclick: () => app.setExplodeFromCurrent(units) }, 'Set from current place'),
