@@ -10,6 +10,7 @@ import { CommandStack, SetPropsCommand } from './commands.js';
 import { AxisDragController, axisFromFace, axisFromTwoPoints } from './axisDrag.js';
 import { serializeSession, sessionToChanges } from './session.js';
 import { Selection } from './selection.js';
+import { SpaceMouse } from './spacemouse.js';
 import { PartTree } from './ui/partTree.js';
 import { PropsPanel } from './ui/propsPanel.js';
 import { DisplayPanel } from './ui/displayPanel.js';
@@ -74,6 +75,11 @@ export class App {
       focusPart: (id) => this.viewer.fit([id]),
     });
     this.props = new PropsPanel($('props'), this);
+    this.spacemouse = new SpaceMouse({
+      onMotion: (m) => { if (this.model) this.viewer.spaceMove(m, this.viewer.pivotOf(this.selection.ids.size ? [...this.selection.ids] : null)); },
+      onButton: (n) => this.spaceButton(n),
+    });
+    this.spacemouse.autoReconnect();
     this.display = new DisplayPanel($('display'), $('camera'), this);
     this.explodePanel = new ExplodePanel($('explodePanel'), this);
     this.sectionPanel = new SectionPanel($('sectionPanel'), this);
@@ -1425,6 +1431,16 @@ export class App {
     $('stMsg').textContent = msg;
     clearTimeout(this._stTimer);
     this._stTimer = setTimeout(() => { $('stMsg').textContent = ''; }, 10000);
+  }
+
+  /** SpaceMouse button n (1, 2): run the chosen view action. No undo step. @param {number} n */
+  spaceButton(n) {
+    const v = this.viewer;
+    const a = n === 1 ? this.spacemouse.settings.button1 : n === 2 ? this.spacemouse.settings.button2 : 'none';
+    if (!this.model || a === 'none') return;
+    if (a === 'fit') v.fit(this.selection.ids.size ? [...this.selection.ids] : null);
+    else if (a === 'reset') v.levelView();
+    else v.setView(a);
   }
 
   _updateStatus() {

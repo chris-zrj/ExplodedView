@@ -4,6 +4,7 @@ import { colorField } from './colorField.js';
 import { numField } from './numField.js';
 import { LINE_TYPES } from '../partModel.js';
 import { THEMES } from '../themes.js';
+import { BUTTON_ACTIONS } from '../spacemouse.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -152,6 +153,7 @@ export class DisplayPanel {
     fsC.append(h('div', { class: 'btn-row' }, h('label', { class: 'inline' }, cube, 'Small view cube'),
       h('label', { class: 'inline', title: 'Bottom-left corner, never in screenshots' }, tri, 'Axis indicator')));
     el.append(fsC);
+    el.append(this._spaceBox());
 
     // ---- Model frame (per model, saved in the session)
     const fsF = h('fieldset', {}, h('legend', {}, 'Model orientation'));
@@ -205,6 +207,60 @@ export class DisplayPanel {
     fsB.append(this.bmList);
     el.append(fsB);
     this.renderBookmarks();
+  }
+
+  /** SpaceMouse box of the Camera tab. */
+  _spaceBox() {
+    const sm = this.app.spacemouse;
+    const st = sm.settings;
+    const fs = h('fieldset', {}, h('legend', {}, 'SpaceMouse'));
+    const status = h('div', { class: 'note', 'data-role': 'sm-status' });
+    const btn = /** @type {HTMLButtonElement} */ (h('button', { 'data-role': 'sm-connect', disabled: !sm.supported }));
+    btn.addEventListener('click', () => (sm.connected ? sm.disconnect() : sm.connect()));
+    const raw = h('div', { class: 'note num', 'data-role': 'sm-rawtext' });
+    const showRaw = () => {
+      raw.hidden = !st.raw;
+      if (st.raw) raw.textContent = 'Move ' + sm.axes.slice(0, 3).join(' ') + ' | Turn ' + sm.axes.slice(3).join(' ') + ' | Buttons ' + sm.buttons.toString(2);
+    };
+    const sync = () => {
+      status.textContent = sm.statusText();
+      btn.textContent = sm.connected ? 'Disconnect' : 'Connect';
+      showRaw();
+    };
+    sync();
+    // The panel is rebuilt on each tab show: drop the old listeners.
+    if (this._smAbort) this._smAbort.abort();
+    this._smAbort = new AbortController();
+    sm.addEventListener('state', sync, { signal: this._smAbort.signal });
+    sm.addEventListener('raw', showRaw, { signal: this._smAbort.signal });
+    fs.append(h('div', { class: 'btn-row' }, btn), status);
+    fs.append(h('div', { class: 'note' }, 'First time: click Connect and choose the device. The browser remembers it.'));
+    const speed = numField({ value: st.speed, kind: 'ratio', min: 0.1, max: 5, onCommit: (x) => sm.set({ speed: Math.max(0.1, Math.min(5, /** @type {number} */ (x) || 1)) }) });
+    fs.append(field('Speed', speed));
+    const chk = (label, key, title) => {
+      const b = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!st[key], 'data-role': 'sm-' + key }));
+      b.addEventListener('change', () => sm.set({ [key]: b.checked }));
+      return h('label', { class: 'inline', title }, b, label);
+    };
+    fs.append(h('div', { class: 'btn-row' }, chk('Rotation', 'rotate', 'Turn the model with the cap'), chk('Pan / zoom', 'panzoom', 'Move and zoom with the cap'),
+      chk('One axis at a time', 'dominant', 'Only the strongest axis moves')));
+    const inv = (label, off) => h('div', { class: 'btn-row' }, h('span', { class: 'note' }, label),
+      ...['X', 'Y', 'Z'].map((n, i) => {
+        const b = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!st.invert[off + i], 'data-role': `sm-inv${off + i}` }));
+        b.addEventListener('change', () => { const a = [...sm.settings.invert]; a[off + i] = b.checked; sm.set({ invert: a }); });
+        return h('label', { class: 'inline', title: 'Invert ' + label + ' ' + n }, b, n);
+      }));
+    fs.append(h('div', { class: 'note' }, 'Invert:'), inv('Move', 0), inv('Turn', 3));
+    const sel = (label, key) => {
+      const s = /** @type {HTMLSelectElement} */ (h('select', { 'data-role': 'sm-' + key }, ...BUTTON_ACTIONS.map(([v, t]) => h('option', { value: v, selected: st[key] === v }, t))));
+      s.addEventListener('change', () => sm.set({ [key]: s.value }));
+      return field(label, s);
+    };
+    fs.append(sel('Button 1', 'button1'), sel('Button 2', 'button2'));
+    fs.append(h('div', { class: 'btn-row' }, chk('Show raw values', 'raw', 'Live values of the 6 axes and the buttons, to test a device')), raw);
+    fs.append(h('div', { class: 'note' }, 'Push the cap: the model moves that way. Twist or tilt it: the model turns. The pivot is the selected parts, or the model center.'));
+    fs.append(h('div', { class: 'note' }, '3DxWare can also send scroll or zoom to the browser. If the page scrolls or zooms while you use the SpaceMouse, open the 3DxWare settings for Chrome or Edge. Set its buttons and axes to "Disabled", or use the settings here.'));
+    return fs;
   }
 
   renderBookmarks() {

@@ -337,10 +337,8 @@ export class Viewer extends EventTarget {
     return { R, U, F };
   }
 
-  /** Set the camera up to the frame up (OrbitControls keeps its own rotation from up to +Y). */
-  _applyFrameUp() {
-    const { U } = this.frame();
-    if (this.camera.up.distanceTo(U) < 1e-9) return;
+  /** Set the camera up vector (OrbitControls keeps its own rotation from up to +Y). @param {THREE.Vector3} U */
+  _setUp(U) {
     this.perspCam.up.copy(U);
     this.orthoCam.up.copy(U);
     const c = /** @type {any} */ (this.controls);
@@ -348,7 +346,62 @@ export class Viewer extends EventTarget {
       c._quat.setFromUnitVectors(U, new THREE.Vector3(0, 1, 0));
       c._quatInverse.copy(c._quat).invert();
     }
+  }
+
+  /** Set the camera up to the frame up. */
+  _applyFrameUp() {
+    const { U } = this.frame();
+    if (this.camera.up.distanceTo(U) < 1e-9) return;
+    this._setUp(U);
     this.controls.update();
+  }
+
+  /** Level the camera (no roll) and keep the view direction. */
+  levelView() {
+    this._applyFrameUp();
+    this.fit();
+  }
+
+  /** Center of the parts (all visible parts if no ids). @param {string[]|null} [ids] */
+  pivotOf(ids = null) { return this._bounds(ids).center; }
+
+  /**
+   * SpaceMouse step (object style, no undo step). pan: camera move [right, up] in screen heights.
+   * zoom: log factor, + = closer. rot: turn of the model about the screen axes (right, up, toward you), radians.
+   * @param {{pan: number[], zoom: number, rot: number[]}} m @param {THREE.Vector3} pivot
+   */
+  spaceMove(m, pivot) {
+    const cam = this.camera, ctl = this.controls;
+    const R = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+    const U = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const B = new THREE.Vector3(0, 0, 1).applyQuaternion(cam.quaternion);
+    const size = this.model ? this.model.radius : 100;
+    if (m.pan[0] || m.pan[1]) {
+      const hgt = this.worldPerPx() * Math.max(1, this.renderer.domElement.clientHeight);
+      const d = R.clone().multiplyScalar(m.pan[0] * hgt).addScaledVector(U, m.pan[1] * hgt);
+      cam.position.add(d);
+      ctl.target.add(d);
+    }
+    if (m.zoom) {
+      if (cam === this.orthoCam) {
+        if (!this.options.fixedScale) { this.orthoCam.zoom = Math.max(1e-4, this.orthoCam.zoom * Math.exp(m.zoom)); cam.updateProjectionMatrix(); }
+      } else {
+        const off = cam.position.clone().sub(ctl.target);
+        const len = Math.min(size * 60, Math.max(size * 0.01, off.length() * Math.exp(-m.zoom)));
+        cam.position.copy(ctl.target).addScaledVector(off.normalize(), len);
+      }
+    }
+    const ang = Math.hypot(m.rot[0], m.rot[1], m.rot[2]);
+    if (ang > 1e-9) {
+      const axis = R.multiplyScalar(m.rot[0]).addScaledVector(U, m.rot[1]).addScaledVector(B, m.rot[2]).normalize();
+      // The model turns by +ang, so the camera turns by -ang around the pivot.
+      const q = new THREE.Quaternion().setFromAxisAngle(axis, -ang);
+      cam.position.sub(pivot).applyQuaternion(q).add(pivot);
+      ctl.target.sub(pivot).applyQuaternion(q).add(pivot);
+      this._setUp(cam.up.clone().applyQuaternion(q).normalize());
+    }
+    ctl.update();
+    this.requestRender();
   }
 
   /** Fit the camera to parts (all visible parts if no ids). @param {string[]|null} [ids] */
