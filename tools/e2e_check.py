@@ -95,6 +95,53 @@ async def main():
            return m.position.x === p.pos[0] && m.position.y === p.pos[1] && m.position.z === p.pos[2]; })""")
         check("reset all -> exact start position (and explode 0)", exact and await pg.evaluate("app.model.globals.explode") == 0)
 
+        # --- toolbar explode: slider 0-100 %, Play sweeps, Pause = one undo step
+        check("explode slider max is 100", await pg.evaluate("document.getElementById('explode').max") == "100")
+        pre_v = await pg.evaluate("app.model.globals.explode")
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.click("#btnPlay")
+        await pg.wait_for_timeout(500)
+        v_play = await pg.evaluate("app.model.globals.explode")
+        n_play = await pg.evaluate("app.stack.undoList.length")
+        check("Play animates explode (no undo step while playing)", abs(v_play - pre_v) > 0.05 and n_play == n0, [pre_v, v_play, n0, n_play])
+        await pg.click("#btnPlay")
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        last_label = await pg.evaluate("app.stack.undoList.at(-1).label")
+        check("Pause makes exactly one undo step", n1 == n0 + 1 and last_label == "Play explode", [n0, n1, last_label])
+        await pg.evaluate("app.stack.undo()")
+        back = await pg.evaluate("app.model.globals.explode")
+        check("undo after Pause returns to the value before Play", abs(back - pre_v) < 1e-9, [pre_v, back])
+        # K key toggles Play
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("k")
+        await pg.wait_for_timeout(400)
+        k_on = await pg.evaluate("[document.getElementById('btnPlay').textContent, !!app._play, app.stack.undoList.length]")
+        await pg.keyboard.press("k")
+        k_off = await pg.evaluate("[document.getElementById('btnPlay').textContent, !!app._play, app.stack.undoList.length]")
+        check("K key starts Play, K again pauses (one undo step)", k_on == ["Pause", True, n0] and k_off == ["Play", False, n0 + 1], [k_on, k_off, n0])
+        await pg.evaluate("app.stack.undo()")
+        # typing in the toolbar % field sets explode: one undo step, clamps to 100
+        await pg.evaluate("app.resetAll()")
+        nu0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.fill("#explodeNum", "40")
+        await pg.keyboard.press("Enter")
+        await pg.evaluate("document.getElementById('explodeNum').dispatchEvent(new Event('change'))")
+        e40 = await pg.evaluate("[app.model.globals.explode, app.stack.undoList.length]")
+        await pg.fill("#explodeNum", "150")
+        await pg.evaluate("document.getElementById('explodeNum').dispatchEvent(new Event('change'))")
+        e150 = await pg.evaluate("[app.model.globals.explode, document.getElementById('explode').value, app.stack.undoList.length]")
+        check("toolbar % field: 40 sets explode 0.4 in one undo step", abs(e40[0] - 0.4) < 1e-9 and e40[1] == nu0 + 1, [e40, nu0])
+        check("toolbar % field: 150 clamps to 100 %", abs(e150[0] - 1) < 1e-9 and e150[1] == "100" and e150[2] == nu0 + 2, e150)
+        # no mouse-wheel change: no <input type=number> anywhere (Chrome steps a focused number input on wheel)
+        await pg.focus("#explodeNum")
+        await pg.hover("#explodeNum")
+        await pg.mouse.wheel(0, -300)
+        await pg.wait_for_timeout(100)
+        wh = await pg.evaluate("[document.querySelectorAll('input[type=number]').length, app.model.globals.explode, document.getElementById('explodeNum').value]")
+        check("no number inputs; mouse wheel does not change the toolbar % field", wh[0] == 0 and abs(wh[1] - 1) < 1e-9 and wh[2] == "100", wh)
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.evaluate("app.resetAll()")
+
         # --- opacity of one part
         await pg.evaluate(f"app.showTab('part'); app.selection.set(['{ids[0]}'], '{ids[0]}')")
         await pg.wait_for_timeout(100)
@@ -126,23 +173,91 @@ async def main():
         await pg.fill(".cf-pop .cf-hex input", "#12a")
         await pg.keyboard.press("Enter")
 
-        # --- color modes update at once
+        # --- number fields: [+] adds the nudge step (10 mm), Shift x10, Alt x0.1, typed expressions, one undo step each
+        await pg.evaluate("app.resetAll()")
+        await pg.evaluate(f"app.selection.set(['{ids[0]}'], '{ids[0]}')")
+        await pg.wait_for_timeout(150)
+        offv = lambda: pg.evaluate(f"app.model.partById.get('{ids[0]}').offset")
+        u0 = await pg.evaluate("app.stack.undoList.length")
+        plus = pg.locator("#props [data-role=offset] .nf-btn").nth(1)
+        await plus.click()
+        o1 = await offv()
+        check("[+] on Offset adds 10 mm (default nudge)", abs(o1 - 10) < 1e-9, o1)
+        await pg.wait_for_timeout(150)
+        await pg.locator("#props [data-role=offset] .nf-btn").nth(1).click(modifiers=["Shift"])
+        o2 = await offv()
+        check("Shift+[+] on Offset adds 100 mm", abs(o2 - 110) < 1e-9, o2)
+        await pg.wait_for_timeout(150)
+        await pg.locator("#props [data-role=offset] .nf-btn").nth(0).click(modifiers=["Alt"])
+        o3 = await offv()
+        check("Alt+[-] on Offset subtracts 1 mm", abs(o3 - 109) < 1e-9, o3)
+        check("each button click is one undo step", await pg.evaluate("app.stack.undoList.length") == u0 + 3)
+        await pg.wait_for_timeout(150)
+        await pg.fill("#props [data-role=offset] input", "25.4*2")
+        await pg.keyboard.press("Enter")
+        o4 = await offv()
+        check("typed expression 25.4*2 sets Offset 50.8", abs(o4 - 50.8) < 1e-9, o4)
+        await pg.wait_for_timeout(150)
+        await pg.fill("#props [data-role=offset] input", "1in")
+        await pg.keyboard.press("Enter")
+        o5 = await offv()
+        check("typed unit 1in sets Offset 25.4 (mm model)", abs(o5 - 25.4) < 1e-9, o5)
+        await pg.wait_for_timeout(150)
+        await pg.fill("#props [data-role=offset] input", "2+")
+        await pg.keyboard.press("Enter")
+        bad = await pg.evaluate("document.querySelector('#props [data-role=offset] input').classList.contains('invalid')")
+        check("invalid input: red outline, value kept", bad and abs(await offv() - 25.4) < 1e-9)
+        await pg.keyboard.press("Escape")
+        await pg.wait_for_timeout(100)
+        check("Esc restores the field value", await pg.evaluate("document.querySelector('#props [data-role=offset] input').value") == "25.4")
+        # hold: repeats make one undo step
+        await pg.wait_for_timeout(150)
+        u1 = await pg.evaluate("app.stack.undoList.length")
+        bb = await pg.locator("#props [data-role=offset] .nf-btn").nth(1).bounding_box()
+        await pg.mouse.move(bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
+        await pg.mouse.down()
+        await pg.wait_for_timeout(900)
+        await pg.mouse.up()
+        await pg.wait_for_timeout(150)
+        o6 = await offv()
+        check("holding [+] repeats, one undo step", o6 > 25.4 + 30 and await pg.evaluate("app.stack.undoList.length") == u1 + 1, [o6, u1])
+        # nudge drop-down
+        await pg.select_option("#nudge", "25")
+        await pg.wait_for_timeout(200)
+        await pg.locator("#props [data-role=offset] .nf-btn").nth(1).click()
+        check("Nudge drop-down 25 mm changes the step", abs(await offv() - o6 - 25) < 1e-9)
+        await pg.select_option("#nudge", "10")
+        await pg.evaluate("app.resetAll()")
+        # mixed field: [+] steps EACH item from its own value (one undo step); typing sets all
+        await pg.evaluate(f"app.change('t', [{{kind:'part', id:'{ids[1]}', key:'offset', value:30}}])")
+        await pg.evaluate(f"app.selection.set(['{ids[0]}', '{ids[1]}'], '{ids[0]}')")
+        await pg.wait_for_timeout(200)
+        mixed_ph = await pg.evaluate("(() => { const i = document.querySelector('#props [data-role=offset] input'); return [i.value, i.placeholder]; })()")
+        um = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#props [data-role=offset] .nf-btn").nth(1).click()
+        mo = await pg.evaluate(f"[app.model.partById.get('{ids[0]}').offset, app.model.partById.get('{ids[1]}').offset, app.stack.undoList.length]")
+        check("mixed Offset field: [+] steps each part from its own value (0, 30 -> 10, 40), one undo step",
+              mixed_ph == ["", "—"] and abs(mo[0] - 10) < 1e-9 and abs(mo[1] - 40) < 1e-9 and mo[2] == um + 1, [mixed_ph, mo, um])
+        await pg.evaluate("app.resetAll()")
+
+        # --- color schemes update at once
         async def mode(v):
-            await pg.evaluate(f"app.change('Color mode', [{{kind:'global', id:'', key:'colorMode', value:'{v}'}}])")
+            await pg.evaluate(f"app.change('Color scheme', [{{kind:'global', id:'', key:'colorScheme', value:'{v}'}}])")
         before = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
-        await mode("part")
+        await mode("distinct")
         after = await pg.evaluate("app.model.parts.map(p => app.viewer.meshes.get(p.id).material.color.getHexString())")
         nm = await pg.evaluate("app.model.parts.map(p => p.name)")
         cmap = dict(zip(nm, after))
         touching = [('bolt_M10x90', 'washer_M10'), ('washer_M10', 'top_plate'), ('nut_M10', 'base_plate'), ('spacer_tube', 'top_plate'),
                     ('spacer_tube', 'base_plate'), ('shaft', 'top_plate'), ('base_plate', 'top_plate')]
-        check("color mode 'By part': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
+        check("color scheme 'Distinct': touching and close parts get different colors", after != before and all(cmap[a] != cmap[b] for a, b in touching),
               [(a, b) for a, b in touching if cmap[a] == cmap[b]])
-        for m in ["axis", "single", "group", "step"]:
+        for m in ["axis", "single", "step"]:
             await mode(m)
 
-        # --- painted group: only the members change color, in step mode
+        # --- group color: only the members change color, in step mode
         await pg.evaluate("""() => { const ids = app.model.parts.filter(p => /bolt|washer/.test(p.name)).map(p=>p.id); app.selection.set(ids); app.createGroup(); }""")
+        await pg.evaluate("app.showTab('groups')")  # the group list is in the left Groups tab
         await pg.wait_for_timeout(100)
         await pg.locator("#groupList .cf-button").first.click()
         await pg.fill(".cf-pop .cf-hex input", "#00cc44")
@@ -150,16 +265,17 @@ async def main():
         cols = await pg.evaluate("""() => app.model.parts.map(p => [p.name, app.viewer.meshes.get(p.id).material.color.getHexString(), p.stepColor])""")
         members = [c for c in cols if re.match(r"(bolt|washer)", c[0])]
         others = [c for c in cols if not re.match(r"(bolt|washer)", c[0]) and c[0] != 'base_plate']
-        check("group color (hex) paints only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
+        await pg.evaluate("app.showTab('parts')")
+        check("group color (hex) colors only its 8 members", len(members) == 8 and all(c[1] == "00cc44" for c in members)
               and all(c[1] != "00cc44" for c in others))
 
         # --- undo / redo with keyboard
         await pg.evaluate("document.activeElement.blur()")
         await pg.keyboard.press("Control+z")
-        un = await pg.evaluate("[...app.model.groups.values()][0].paint")
+        un = await pg.evaluate("[...app.model.groups.values()][0].color")
         await pg.keyboard.press("Control+Shift+z")
-        re_ = await pg.evaluate("[...app.model.groups.values()][0].paint")
-        check("undo/redo (group paint)", un is False and re_ is True, [un, re_])
+        re_ = await pg.evaluate("[...app.model.groups.values()][0].color")
+        check("undo/redo (group color)", un is None and re_ == "#00cc44", [un, re_])
         for _ in range(80):
             await pg.keyboard.press("Control+z")
         check("undo all returns to the loaded state",
@@ -169,47 +285,72 @@ async def main():
         st_ = await pg.evaluate("[app.model.groups.size, app.model.parts[0].color, app.stack.undoList.length, app.stack.redoList.length, app.stack.undoList.map(c=>c.label).join(',')]")
         check("redo all returns to the last state", st_[0] == 1 and st_[1] == '#1122aa', st_)
 
-        # --- labels: show, drag, anchor drag, edit text
-        await pg.evaluate("app.viewer.setView('iso'); app.selection.clear()")
+        # --- callouts: label selected, drag (free and snapped), click -> Callout box, anchor drag, edit text
+        await pg.evaluate("app.viewer.setView('iso'); app.selection.clear(); app.showTab('part')")
         shaft = await pg.evaluate("app.model.parts.find(p=>p.name==='shaft').id")
-        await pg.evaluate(f"app.markLabels(['{shaft}'], true)")
+        await pg.evaluate(f"app.selection.set(['{shaft}']); app.labelSelected(); app.clearCallout(); app.selection.clear()")
         await pg.wait_for_timeout(200)
-        it = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return it && [r.left + it.x + it.w/2, r.top + it.y + it.h/2, it.dx, it.dy]; }})()")
-        check("label shows for a marked part", it is not None)
-        await pg.mouse.move(it[0], it[1]); await pg.mouse.down()
-        for k in range(1, 9):
-            await pg.mouse.move(it[0] + 5 * k, it[1] + 4 * k)
-        await pg.mouse.up()
-        lab = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
-        cam_same = await pg.evaluate("app.stack.undoList.at(-1).label")
-        check("drag a label moves only the label (one undo step)", abs(lab["dx"] - (it[2] + 40)) < 1.5 and abs(lab["dy"] - (it[3] + 32)) < 1.5 and cam_same == "Move label", [lab["dx"], lab["dy"], cam_same])
-        # anchor drag: the part is selected now (click on label selects); drag the anchor square onto the top plate area of the shaft
-        anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.partId === '{shaft}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.ax, r.top + it.ay]; }})()")
-        sel_now = await pg.evaluate("[...app.selection.ids]")
+        cid = await pg.evaluate("app.model.globals.callouts.at(-1).id")
+        item_js = f"(() => {{ const it = app.annotations.items.find(i => i.id === '{cid}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return it && [r.left + it.x + it.w/2, r.top + it.y + it.h/2, it.dx, it.dy, it.x, it.y, it.lines.join('|')]; }})()"
+        it = await pg.evaluate(item_js)
+        check("Label selected: callout shows for the part", it is not None and it[6] == "shaft", it)
+
+        async def drag(x0, y0, dx, dy, steps=8, alt=False):
+            if alt:
+                await pg.keyboard.down("Alt")
+            await pg.mouse.move(x0, y0); await pg.mouse.down()
+            for k in range(1, steps + 1):
+                await pg.mouse.move(x0 + dx * k / steps, y0 + dy * k / steps)
+            await pg.mouse.up()
+            if alt:
+                await pg.keyboard.up("Alt")
+        await drag(it[0], it[1], 40, 32, alt=True)
+        off = await pg.evaluate(f"app.model.calloutById('{cid}').off")
+        last = await pg.evaluate("app.stack.undoList.at(-1).label")
+        check("drag a callout with Alt moves only the callout, free (one undo step)", off is not None and abs(off[0] - (it[2] + 40)) < 1.5 and abs(off[1] - (it[3] + 32)) < 1.5 and last == "Move callout", [off, it[2:4], last])
+        it = await pg.evaluate(item_js)
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await drag(it[0], it[1], 13, 9)
+        it2 = await pg.evaluate(item_js)
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        check("drag a callout snaps its corner to the 8 px grid (one undo step)", abs(it2[4] / 8 - round(it2[4] / 8)) < 1e-3 and abs(it2[5] / 8 - round(it2[5] / 8)) < 1e-3 and n1 == n0 + 1, [it2[4], it2[5], n1 - n0])
+        it = it2
+        await pg.mouse.click(it[0], it[1])
+        await pg.wait_for_timeout(250)
+        foc = await pg.evaluate(f"""[app.tab, document.activeElement && document.activeElement.tagName, !!(document.activeElement && document.activeElement.closest('#calloutBox')),
+            app.callout === '{cid}', [...app.selection.ids].join(',') === '{shaft}']""")
+        check("click on a callout opens the Callout box with the text box focused (its part selected)", foc == ["part", "TEXTAREA", True, True, True], foc)
+        vis = await pg.evaluate(f"""(() => {{ const row = document.querySelector('#calloutPanel .grow-item.selected'), pg = document.getElementById('tab-callouts');
+            const r = row && row.getBoundingClientRect(), q = pg.getBoundingClientRect();
+            return [app.leftTab, row && row.dataset.callout === '{cid}', !pg.hidden, !!r && r.top >= q.top - 1 && r.bottom <= q.bottom + 1]; }})()""")
+        check("click on a callout in 3D: left pane shows the Callouts tab, the row is highlighted and in view", vis == ["callouts", True, True, True], vis)
+        # anchor drag: the callout is selected now; drag its anchor square onto the top of the shaft
+        await pg.evaluate("document.activeElement.blur()")
+        anc = await pg.evaluate(f"(() => {{ const it = app.annotations.items.find(i => i.id === '{cid}'); const r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + it.anchors[0].ax, r.top + it.anchors[0].ay]; }})()")
         target = await pg.evaluate(f"(() => {{ const p = app.model.partById.get('{shaft}'); return ({scr})([p.center[0], p.center[1] - 9.9, p.center[2] + 40]); }})()")
-        await pg.mouse.move(*anc); await pg.mouse.down()
-        for k in range(1, 11):
-            await pg.mouse.move(anc[0] + (target[0] - anc[0]) * k / 10, anc[1] + (target[1] - anc[1]) * k / 10)
-        await pg.mouse.up()
-        lab2 = await pg.evaluate(f"app.model.partById.get('{shaft}').label")
-        check("drag the anchor puts it on the part surface", sel_now == [shaft] and lab2["anchor"] is not None, lab2["anchor"])
-        await pg.mouse.click(it[0] + 40, it[1] + 32)
-        await pg.wait_for_timeout(200)
-        foc = await pg.evaluate("[app.tab, document.activeElement && document.activeElement.tagName, document.activeElement && document.activeElement.closest('#labelBox') !== null]")
-        check("click on a label opens its text in the Part tab", foc == ["part", "TEXTAREA", True], foc)
+        await drag(anc[0], anc[1], target[0] - anc[0], target[1] - anc[1], steps=10)
+        c_ = await pg.evaluate(f"app.model.calloutById('{cid}')")
+        it3 = await pg.evaluate(item_js)
+        check("drag the anchor puts it on the part surface; the box stays", c_["targets"][0]["anchor"] is not None and abs(it3[4] - it[4]) < 1 and abs(it3[5] - it[5]) < 1
+              and await pg.evaluate("app.stack.undoList.at(-1).label") == "Move callout anchor", [c_["targets"], it3[4:6], it[4:6]])
+        await pg.mouse.click(it[0], it[1])
+        await pg.wait_for_timeout(250)
         await pg.keyboard.press("Control+a")
         await pg.keyboard.type("Main shaft")
         await pg.wait_for_timeout(150)
-        live = await pg.evaluate(f"app.annotations.items.find(i => i.partId === '{shaft}').lines.join('|')")
+        live = await pg.evaluate(f"app.annotations.items.find(i => i.id === '{cid}').lines.join('|')")
         await pg.keyboard.press("Enter")
         await pg.keyboard.type("Ø20")
+        nt = await pg.evaluate("app.stack.undoList.length")
         await pg.evaluate("document.activeElement.blur()")
-        txt = await pg.evaluate(f"app.model.partById.get('{shaft}').label.text")
-        check("label text updates while typing; 2 lines kept on leave", live == "Main shaft" and txt == "Main shaft\nØ20", [live, txt])
+        txt = await pg.evaluate(f"app.model.calloutById('{cid}').text")
+        nt2 = await pg.evaluate("app.stack.undoList.length")
+        check("callout text updates while typing; 2 lines kept on leave (one undo step)", live == "Main shaft" and txt == "Main shaft\nØ20" and nt2 == nt + 1, [live, txt, nt2 - nt])
         await pg.evaluate("app.setGlobal('bw', 'labels', {borderWidth: 3})")
-        check("label box line weight", await pg.evaluate("app.model.globals.labels.borderWidth") == 3)
+        check("callout box line weight", await pg.evaluate("app.model.globals.labels.borderWidth") == 3)
+        await pg.evaluate("app.clearCallout()")
 
-        # --- screenshots (labels are in the PNG)
+        # --- screenshots (callouts are in the PNG)
         async def shot(scale, transparent, labels=True):
             await pg.evaluate(f"""async () => {{ const c = app.capture; c.scale.value = '{scale}'; c.transparent.checked = {str(transparent).lower()};
               c.labels.checked = {str(labels).lower()}; await c.capture(); }}""")
@@ -225,7 +366,7 @@ async def main():
         s1 = await shot(2, True)
         check("2x screenshot = 2 x canvas pixel size", s1["bw"] == 2 * s1["cw"] and s1["bh"] == 2 * s1["ch"], [s1["bw"], s1["cw"]])
         check("transparent screenshot has real alpha", s1["colorType"] == 6 and s1["a0"] > 1000 and s1["a255"] > 1000)
-        check("label box is in the screenshot (white fill)", s1["labelPx"][:3] == [255, 255, 255] and s1["labelPx"][3] == 255, s1["labelPx"])
+        check("callout box is in the screenshot (white fill)", s1["labelPx"][:3] == [255, 255, 255] and s1["labelPx"][3] == 255, s1["labelPx"])
         s2 = await shot(1, False, labels=False)
         check("solid screenshot: no transparent pixels", s2["a0"] == 0 and s2["bw"] == s2["cw"])
         check("file name <model>_<YYYYMMDD-HHMMSS>.png", re.fullmatch(r"sample_assembly_\d{8}-\d{6}\.png", s2["name"]) is not None, s2["name"])
@@ -239,6 +380,167 @@ async def main():
         await pg.keyboard.press("p")
         await pg.wait_for_timeout(300)
         check("shortcut P captures", await pg.evaluate("app.capture.shots.length") == 3)
+
+        # --- callouts: 4 bolts, branch, Ctrl+click + Align, Delete key, old v2 session
+        await pg.evaluate("""() => { const b = app.model.parts.filter(p => p.srcName.startsWith('bolt')).map(p => p.id);
+            app.setGlobal('st', 'labels', {box: 'box'}); app.selection.set(b); app.labelSelected(); }""")
+        await pg.wait_for_timeout(200)
+        bc = await pg.evaluate("""(() => { const c = app.model.globals.callouts.at(-1); const it = app.annotations.items.find(i => i.id === c.id);
+            return [app.model.globals.callouts.length, c.targets.length, it && it.anchors.length, it && it.lines.join('|'), c.id]; })()""")
+        check("Label selected with 4 bolts: one callout with 4 leaders, text 4X <name>", bc[0] == 2 and bc[1] == 4 and bc[2] == 4 and bc[3] == "4X bolt_M10x90", bc)
+        bid = bc[4]
+        await pg.evaluate(f"app.setCallout('{bid}', 'leader', 'branch', 'Callout leader')")
+        await pg.wait_for_timeout(150)
+        check("branch leader: still 4 anchors", await pg.evaluate(f"app.annotations.items.find(i => i.id === '{bid}').anchors.length") == 4)
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.showTab('callouts')")
+        await pg.wait_for_timeout(200)
+        pts = await pg.evaluate(f"""['{cid}', '{bid}'].map(id => {{ const it = app.annotations.items.find(i => i.id === id); const r = app.viewer.renderer.domElement.getBoundingClientRect();
+            return [r.left + it.x + it.w / 2, r.top + it.y + it.h / 2]; }})""")
+        await pg.mouse.click(*pts[0])
+        await pg.keyboard.down("Control"); await pg.mouse.click(*pts[1]); await pg.keyboard.up("Control")
+        await pg.evaluate("app.showTab('callouts')")  # a plain click opened the Part tab (Callout box)
+        await pg.wait_for_timeout(250)
+        nsel = await pg.evaluate("[...app.calloutSel].sort().join(',')")
+        rows = await pg.evaluate("document.querySelectorAll('#calloutPanel .grow-item.selected').length")
+        await pg.click("#calloutPanel button:has-text('Left')")
+        await pg.wait_for_timeout(150)
+        xs = await pg.evaluate(f"['{cid}', '{bid}'].map(id => app.annotations.items.find(i => i.id === id).x)")
+        check("Ctrl+click selects 2 callouts (rows highlighted); Align left lines up the left edges", nsel == ",".join(sorted([cid, bid])) and rows == 2 and abs(xs[0] - xs[1]) < 0.01, [nsel, rows, xs])
+        await pg.evaluate("document.activeElement.blur()")
+        await pg.keyboard.press("Delete")
+        nd = await pg.evaluate("app.model.globals.callouts.length")
+        await pg.keyboard.press("Control+z")
+        nu = await pg.evaluate("app.model.globals.callouts.length")
+        check("Delete key deletes the selected callouts; undo brings them back", nd == 0 and nu == 2, [nd, nu])
+        v2 = await pg.evaluate("""() => { const s = app.saveSession(); s.version = 2; delete s.globals.callouts; s.globals.labels.mode = 'marked'; delete s.globals.labels.show;
+            s.parts.forEach(p => { p.label = {text: null, show: null, dx: null, dy: null, anchor: null, size: null}; });
+            const i = s.parts.findIndex(p => p.name === 'shaft'); s.parts[i].label = {text: 'Old shaft', show: true, dx: 30, dy: -20, anchor: null, size: 14};
+            s.globals.notes = [{id: 'n1', text: 'Old note', parts: ['p0', 'p1'], pos: [0.2, 0.2], show: true}];
+            const n0 = app.stack.undoList.length; app.loadSession(s); app.viewer.render();
+            const cs = app.model.globals.callouts, items = app.annotations.layout();
+            const r = [cs.length, cs.map(c => app.model.calloutText(c)).join('|'), JSON.stringify(cs[0].off), cs[0].size, cs[1].targets.length, JSON.stringify(cs[1].free), items.length,
+              app.stack.undoList.length - n0];
+            app.stack.undo(); return r; }""")
+        check("old v2 session with a label and a note loads as 2 callouts (text, place, size, parts)",
+              v2[0] == 2 and v2[1] == "Old shaft|Old note" and v2[2] == "[30,-20]" and v2[3] == 14 and v2[4] == 2 and v2[5] == "[0.2,0.2]" and v2[6] == 2 and v2[7] == 1, v2)
+        await pg.evaluate("app.showTab('part')")
+
+        # --- Distribute (3 callouts), Arrange (removes overlap), branch leader drawing
+        cu0 = await pg.evaluate("app.stack.undoList.length")
+        three = await pg.evaluate("""() => { const ids = [];
+            for (const i of [0, 3, 5]) { app.selection.set([app.model.parts[i].id]); app.labelSelected(); ids.push(app.model.globals.callouts.at(-1).id); }
+            app.selection.clear(); app.viewer.render(); return ids; }""")
+        move = f"""(spec) => {{ const its = app.annotations.layout(); const ch = [];
+            {three!r}.forEach((id, i) => {{ const it = its.find(x => x.id === id); ch.push(app._centerChange(it, spec[i][0], spec[i][1])); }});
+            app.change('test place', ch); app.viewer.render(); }}"""
+        rects = f"""() => app.annotations.layout().filter(it => {three!r}.includes(it.id)).map(it => [it.x, it.y, it.w + it.qw, it.h])"""
+        await pg.evaluate(f"({move})([[300, 300], [305, 306], [310, 303]])")
+        await pg.evaluate(f"app.calloutSel = new Set({three!r}); app.showTab('callouts')")
+        await pg.wait_for_timeout(250)
+        await pg.click("#calloutPanel button:has-text('Arrange selected')")
+        await pg.wait_for_timeout(150)
+        rc = await pg.evaluate(f"({rects})()")
+        ov = [(i, j) for i in range(3) for j in range(i + 1, 3)
+              if rc[i][0] < rc[j][0] + rc[j][2] and rc[j][0] < rc[i][0] + rc[i][2] and rc[i][1] < rc[j][1] + rc[j][3] and rc[j][1] < rc[i][1] + rc[i][3]]
+        check("Arrange selected: three stacked callouts no longer overlap (one undo step)", not ov and await pg.evaluate("app.stack.undoList.at(-1).label") == "Arrange callouts", [rc, ov])
+        await pg.evaluate(f"({move})([[120, 200], [160, 200], [420, 200]])")
+        await pg.evaluate(f"app.calloutSel = new Set({three!r}); app.showTab('callouts')")
+        await pg.wait_for_timeout(250)
+        await pg.click("#calloutPanel button:has-text('Horizontal')")
+        await pg.wait_for_timeout(150)
+        rd = sorted(await pg.evaluate(f"({rects})()"))
+        g1, g2 = rd[1][0] - (rd[0][0] + rd[0][2]), rd[2][0] - (rd[1][0] + rd[1][2])
+        check("Distribute horizontal: equal gaps between 3 callouts, outer ones stay (one undo step)",
+              abs(g1 - g2) < 0.5 and abs(rd[0][0] - (120 - rd[0][2] / 2)) < 1 and await pg.evaluate("app.stack.undoList.at(-1).label") == "Distribute callouts", [rd, g1, g2])
+        # branch leader: 1 trunk + 4 branches (one more line than "each"), trunk ends at the junction 40 % toward the box
+        await pg.evaluate("app.calloutSel = new Set(); app.callout = null")
+        br = await pg.evaluate("""() => { const b = app.model.parts.filter(p => p.srcName.startsWith('bolt')).map(p => p.id);
+            app.selection.set(b); app.labelSelected(); const id = app.model.globals.callouts.at(-1).id; app.selection.clear();
+            const rec = () => { const c = document.createElement('canvas'); c.width = app.annotations.canvas.width; c.height = app.annotations.canvas.height;
+              const g = c.getContext('2d'), log = { moves: [], lines: 0 };
+              const px = new Proxy(g, { get: (t, k) => (typeof t[k] === 'function' ? (...a) => { if (k === 'moveTo') log.moves.push(a); if (k === 'lineTo') log.lines++; return t[k](...a); } : t[k]),
+                set: (t, k, v) => { t[k] = v; return true; } });
+              app.annotations.draw(px, 1); return log; };
+            app.setCallout(id, 'leader', 'each', 'Callout leader'); app.viewer.render(); const each = rec();
+            app.setCallout(id, 'leader', 'branch', 'Callout leader'); app.viewer.render(); const br = rec();
+            const it = app.annotations.layout().find(x => x.id === id);
+            const jx = it.gx + 0.4 * (it.cx - it.gx), jy = it.gy + 0.4 * (it.cy - it.gy);
+            const atJ = br.moves.filter(m => Math.abs(m[0] - jx) < 0.01 && Math.abs(m[1] - jy) < 0.01).length;
+            return [it.anchors.length, br.lines - each.lines, atJ]; }""")
+        check("branch leader draws a trunk and 4 branches (one more line than separate leaders; 4 start at the junction)", br == [4, 1, 4], br)
+        while await pg.evaluate("app.stack.undoList.length") > cu0:
+            await pg.evaluate("app.stack.undo()")
+        await pg.evaluate("app.calloutSel = new Set(); app.callout = null; app.selection.clear(); app.showTab('part')")
+
+        # --- version 1 session file: labels, notes and colors
+        v1 = await pg.evaluate("""() => { const before = app.model.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const s = app.saveSession(); s.version = 1; delete s.globals.callouts; delete s.globals.colorScheme; delete s.globals.colorSameName; s.globals.colorMode = 'step';
+            s.parts.forEach(p => { p.label = {text: null, show: null, dx: null, dy: null, anchor: null, size: null}; });
+            s.globals.labels.mode = 'marked'; delete s.globals.labels.show;
+            s.parts[1].label = {text: 'V1 pin', show: true, dx: 20, dy: -10, anchor: null, size: null};
+            s.globals.notes = [{id: 'n1', text: 'V1 note', parts: [s.parts[2].id], pos: [0.3, 0.3], show: true}];
+            const n0 = app.stack.undoList.length; app.loadSession(s); app.viewer.render();
+            const after = app.model.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const cs = app.model.globals.callouts;
+            const r = [cs.length, cs.map(c => app.model.calloutText(c)).join('|'), JSON.stringify(before) === JSON.stringify(after), app.annotations.layout().length];
+            app.stack.undo(); return r; }""")
+        check("v1 session file loads with 2 callouts (label and note) and the same colors", v1 == [2, "V1 pin|V1 note", True, 2], v1)
+
+        # --- BOM: tab, overrides, balloons with item numbers, table in the view (drag, screenshot), automatic callout places
+        u0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.viewer.setView('iso'); app.showTab('bom')")
+        await pg.wait_for_timeout(200)
+        rows = await pg.evaluate("[...document.querySelectorAll('#bomPanel .bom-item[data-src]')].map(r => [r.dataset.src, r.querySelector('[data-key=qty]').value, r.querySelector('[data-key=no]').value].join(':'))")
+        check("BOM tab: 7 items (one per source name) with the real quantities of the sample",
+              rows == ["base_plate:1:1", "top_plate:1:2", "spacer_tube:4:3", "bolt_M10x90:4:4", "washer_M10:4:5", "nut_M10:4:6", "shaft:1:7"], rows)
+        row = "#bomPanel .bom-item[data-src='bolt_M10x90']"
+        await pg.fill(row + " [data-key=no]", "12"); await pg.press(row + " [data-key=no]", "Enter")
+        await pg.wait_for_timeout(200)
+        await pg.fill(row + " [data-key=desc]", "Hex bolt"); await pg.press(row + " [data-key=desc]", "Enter")
+        await pg.wait_for_timeout(100)
+        ov = await pg.evaluate("""() => { const i = app.model.bomItems().find(x => x.src === 'bolt_M10x90'); const r = document.querySelector("#bomPanel .bom-item[data-src='bolt_M10x90']");
+            return [i.no, i.desc, i.qty, r.querySelector('[data-key=no]').classList.contains('auto'), r.querySelector('[data-key=qty]').classList.contains('auto'), app.stack.undoList.length - %d]; }""" % u0)
+        check("BOM: typing sets an override (one undo step each); automatic values stay grey", ov == [12, "Hex bolt", 4, False, True, 2], ov)
+        await pg.click("#bomPanel button:has-text('Balloon all items')")
+        bl = await pg.evaluate("""() => { const m = app.model, cs = m.globals.callouts.filter(c => c.style === 'balloon'); const bolt = cs.find(c => m.calloutById(c.id).targets.length === 4 && m.partById.get(c.targets[0].part).srcName === 'bolt_M10x90');
+            const it = app.annotations.layout().find(i => i.id === bolt.id); return [cs.length, m.calloutText(bolt), it && it.lines.join('|'), it && it.qty, it && it.anchors.length]; }""")
+        check("Balloon all items: one balloon per item; the bolt balloon shows the override item no 12, qty 4X, 4 leaders", bl == [7, "12", "12", "4X", 4], bl)
+        await pg.click("#bomPanel button:has-text('Show table in view')")
+        await pg.wait_for_timeout(200)
+        tb = await pg.evaluate("(() => { const b = app.annotations.bomBox; return b && [b.x, b.y, b.w, b.h, b.head.join('|'), b.rows.length, b.rows[6].join('|')]; })()")
+        check("BOM table in the view: header, 7 rows, override values; default place bottom right",
+              tb and tb[4] == "ITEM NO.|PART NUMBER|DESCRIPTION|QTY" and tb[5] == 7 and tb[6] == "12|bolt_M10x90|Hex bolt|4"
+              and await pg.evaluate("(b) => b[0] + b[2] > app.annotations.size().w - 20 && b[1] + b[3] > app.annotations.size().h - 20", tb), tb)
+        sh = await pg.evaluate("""async () => { const c = app.capture; c.scale.value = '1'; c.transparent.checked = false; c.labels.checked = true; await c.capture();
+            const s = c.shots.at(-1), bm = await createImageBitmap(s.blob), cv = new OffscreenCanvas(bm.width, bm.height), g = cv.getContext('2d'); g.drawImage(bm, 0, 0);
+            const b = app.annotations.bomBox, k = bm.width / app.annotations.size().w; const d = g.getImageData(Math.floor(b.x * k), Math.floor(b.y * k), Math.ceil(b.w * k), Math.ceil(b.h * k)).data;
+            let dark = 0, white = 0; for (let i = 0; i < d.length; i += 4) { if (d[i] < 90 && d[i+1] < 90) dark++; else if (d[i] > 250 && d[i+1] > 250 && d[i+2] > 250) white++; }
+            c.shots.pop(); return [dark, white, d.length / 4]; }""")
+        check("BOM table is in the screenshot (white cells, dark text and grid)", sh[0] > 150 and sh[1] > 0.4 * sh[2], sh)
+        await pg.screenshot(path=os.path.join(TMP, "bom_balloons.png"))
+        # drag the table (one undo step), then reset its place
+        n1 = await pg.evaluate("app.stack.undoList.length")
+        cx, cy = await pg.evaluate("(() => { const b = app.annotations.bomBox, r = app.viewer.renderer.domElement.getBoundingClientRect(); return [r.left + b.x + b.w / 2, r.top + b.y + b.h / 2]; })()")
+        await pg.mouse.move(cx, cy); await pg.mouse.down()
+        for k in range(1, 9): await pg.mouse.move(cx - 15 * k, cy - 20 * k)
+        await pg.mouse.up()
+        mv = await pg.evaluate("[app.model.globals.bom.pos, app.stack.undoList.length, app.stack.undoList.at(-1).label, app.selection.ids.size]")
+        check("drag the BOM table: new place saved, one undo step, no part moved", mv[0] and mv[1] == n1 + 1 and mv[2] == "Move BOM table" and mv[3] == 0, mv)
+        await pg.evaluate("app.stack.undo()")
+        check("undo puts the BOM table back at the default place", await pg.evaluate("app.model.globals.bom.pos") is None)
+        # automatic callout places: not over the model (zoomed out so that there is room around it)
+        await pg.evaluate("""() => { app.deleteCallouts(app.model.globals.callouts.map(c => c.id)); app.addCalloutsForVisible('part');
+            const v = app.viewer, cam = v.camera; if (cam.isOrthographicCamera) cam.zoom *= 0.5; else { const t = v.controls.target; cam.position.sub(t).multiplyScalar(2).add(t); }
+            cam.updateProjectionMatrix(); v.controls.update(); v.render(); }""")
+        ap = await pg.evaluate("""() => { const a = app.annotations, r = a._modelRect(app.model), items = a.layout().filter(i => !i.c.off && !i.c.free);
+            const inside = items.filter(i => i.x < r.x1 && i.x + i.w > r.x0 && i.y < r.y1 && i.y + i.h > r.y0).map(i => i.lines[0]);
+            let ov = 0; for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) { const A = items[i], B = items[j];
+              if (A.x < B.x + B.w && B.x < A.x + A.w && A.y < B.y + B.h && B.y < A.y + A.h) ov++; }
+            return [items.length, inside, ov, r.x1 - r.x0 < a.size().w * 0.8]; }""")
+        check("automatic callout places: 19 boxes, none over the model rectangle, none overlapping", ap[0] == 19 and ap[1] == [] and ap[2] == 0 and ap[3], ap)
+        await pg.screenshot(path=os.path.join(TMP, "bom_auto_places.png"))
+        await pg.evaluate("app.showTab('part')")
+        while await pg.evaluate("app.stack.undoList.length") > u0: await pg.evaluate("app.stack.undo()")
 
         # --- section: cutaway, caps, pick on a cap, traces clipped
         await pg.evaluate("""() => { app.selection.clear(); app.change('ex', [{kind:'global', id:'', key:'explode', value: 0.6}]);
@@ -272,8 +574,8 @@ async def main():
         # --- section grid, origin, hatch
         await pg.evaluate("app.showTab('section')")
         await pg.wait_for_timeout(100)
-        await pg.locator("#sectionPanel .plane-row input[type=number]").nth(2).fill("12.34")
-        await pg.locator("#sectionPanel .plane-row input[type=number]").nth(2).press("Enter")
+        await pg.locator("#sectionPanel .plane-row .numfield input").nth(2).fill("12.34")
+        await pg.locator("#sectionPanel .plane-row .numfield input").nth(2).press("Enter")
         at = await pg.evaluate("app.model.globals.section.planes[2]")
         check("plane position snaps to the 0.1 mm grid", abs(at["at"] - 12.3) < 1e-9 and at["on"], at)
         await pg.locator("#sectionPanel .plane-btns").nth(2).locator("text=Origin").click()
@@ -312,6 +614,76 @@ async def main():
         hid = await pg.evaluate("""(async () => { let seen = null; const v = app.viewer; const f = () => { seen = v.hideSelection; }; v.addEventListener('render', f, {once: true});
             await app.capture.capture(); return seen; })()""")
         check("selection highlight is hidden in screenshots (default)", hid is True and await pg.evaluate("app.viewer.hideSelection") is False, hid)
+
+        # --- color source: Part tab text, swatch marks in the parts list, clear part colors
+        src = lambda: pg.inner_text("#props [data-role=color-src]")
+        mark = lambda pid: pg.evaluate("(id) => document.querySelector(`.trow.part[data-id='${id}'] .swatch`).className", pid)
+        await pg.wait_for_timeout(100)
+        s1 = await src()
+        check("color source text: 'From: part color' for a part with its own color", s1 == "From: part color" and "own" in await mark(nutp), s1)
+        bolts = await pg.evaluate("app.model.parts.filter(p => /^bolt/.test(p.name)).map(p => p.id)")
+        await pg.evaluate("""(ids) => { app.selection.set(ids); app.createGroup(); const g = [...app.model.groups.keys()].at(-1);
+            app.change('Rename group', [{kind:'group', id:g, key:'name', value:'Fasteners'}]);
+            app.change('Group color', [{kind:'group', id:g, key:'color', value:'#00cc44'}]); }""", bolts)
+        await pg.evaluate("(id) => { app.change('Color scheme', [{kind:'global', id:'', key:'colorScheme', value:'distinct'}]); app.selection.set([id], id); }", bolts[0])
+        await pg.wait_for_timeout(150)
+        s2 = await src()
+        m2 = await mark(bolts[0])
+        await pg.screenshot(path=os.path.join(TMP, "color_source.png"))
+        plate = await pg.evaluate("app.model.parts.find(p => p.name === 'top_plate').id")
+        await pg.evaluate("(id) => app.selection.set([id], id)", plate)
+        await pg.wait_for_timeout(150)
+        s3 = await src()
+        m3 = await mark(plate)
+        check("color source text: group and scheme ('From: group 'Fasteners'', 'From: scheme (Distinct)'), swatch marks",
+              s2 == "From: group 'Fasteners'" and s3 == "From: scheme (Distinct)" and "grp" in m2 and "own" not in m2 and "grp" not in m3 and "own" not in m3, [s2, s3, m2, m3])
+        two = [plate, bolts[1]]
+        await pg.evaluate("(ids) => { app.change('c', ids.map(id => ({kind:'part', id, key:'color', value:'#123456'}))); app.selection.set(ids); }", two)
+        await pg.wait_for_timeout(150)
+        u0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.click("#props button:text-is('Clear part colors')")
+        cl = await pg.evaluate("([ids, b]) => [ids.map(id => app.model.partById.get(id).color), app.viewer.meshes.get(b).material.color.getHexString(), app.stack.undoList.length]", [two, bolts[1]])
+        check("Clear part colors (selected): own colors gone, group color shows, one undo step, nut keeps its color",
+              cl[0] == [None, None] and cl[1] == "00cc44" and cl[2] == u0 + 1 and await pg.evaluate("(id) => !!app.model.partById.get(id).color", nutp), cl)
+        await pg.evaluate("app.stack.undo()")
+        await pg.wait_for_timeout(150)
+        await pg.click("#props button:text-is('Clear all part colors')")
+        check("Clear all part colors", await pg.evaluate("app.model.parts.every(p => p.color === null)"))
+        await pg.evaluate("app.stack.undo()")
+        check("undo Clear all part colors brings them back", await pg.evaluate("([a, b]) => app.model.partById.get(a).color === '#123456' && !!app.model.partById.get(b).color", [plate, nutp]))
+
+        # --- an old (version 2) session with colorMode 'group' or 'part' loads with the same colors
+        old_cols = await pg.evaluate("""async () => {
+            const S = await import('./js/session.js'), C = await import('./js/colors.js');
+            const m = app.model, ids = m.parts.map(p => p.id);
+            const json = JSON.parse(JSON.stringify(S.serializeSession(m)));
+            json.version = 2; delete json.globals.colorScheme; delete json.globals.colorSameName;
+            for (const p of json.parts) p.color = null;
+            json.parts[0].color = '#654321';
+            const gids = [...m.groups.keys()];
+            json.groups = gids.map((id, i) => ({ ...json.groups[i], color: i ? '#3366ff' : '#00cc44', paint: false }));
+            const wash = new Set(m.parts.filter(p => /^washer/.test(p.name)).map(p => p.id));
+            json.parts.forEach((p, i) => { if (wash.has(ids[i])) p.group = gids.at(-1); });
+            const mesh = () => m.parts.map(p => '#' + app.viewer.meshes.get(p.id).material.color.getHexString());
+            const gcol = (sp) => (sp.group ? json.groups.find(g => g.id === sp.group).color : null);
+            // By group (old rule): part color, else the group color (paint or not), else the STEP color.
+            json.globals.colorMode = 'group';
+            const expG = json.parts.map((sp, i) => sp.color || gcol(sp) || m.parts[i].stepColor || '#a7adb5');
+            app.loadSession(json);
+            const gotG = mesh();
+            // By part (old rule): part color, else painted group color (none here), else distinct colors, same name off.
+            json.globals.colorMode = 'part'; json.globals.colorSeed = 0;
+            app.loadSession(json);
+            const dm = C.partModeColors(m, false, 0);
+            const expP = m.parts.map((p, i) => json.parts[i].color || dm.get(p.id));
+            const gotP = mesh();
+            return [expG, gotG, expP, gotP, m.globals.colorScheme, m.globals.colorSameName];
+        }""")
+        check("old v2 session, colorMode 'group': same part colors after load (STEP + group overrides)", old_cols[0] == old_cols[1],
+              [(i, a, b) for i, (a, b) in enumerate(zip(old_cols[0], old_cols[1])) if a != b])
+        check("old v2 session, colorMode 'part': same part colors after load (Distinct, same name off)", old_cols[2] == old_cols[3] and old_cols[4] == "distinct" and old_cols[5] is False,
+              [old_cols[4], old_cols[5]] + [(i, a, b) for i, (a, b) in enumerate(zip(old_cols[2], old_cols[3])) if a != b])
+        await pg.evaluate("app.resetSession()")
 
         # --- far part still gets its section cap
         sh2 = await pg.evaluate("app.model.parts.find(p => p.name === 'shaft').id")
@@ -352,10 +724,22 @@ async def main():
         await pg.wait_for_timeout(300)
         await pg.screenshot(path=os.path.join(TMP, "dark.png"))
         await pg.evaluate("app.setViewOption({supersample: false}); app.applyTheme('classic');")
+        # --- every theme: no console errors, no horizontal overflow, 3D background follows the theme, screenshot
+        nerr = len(errs)
+        for tid in ["classic", "dark", "modern", "moderndark", "fluent", "m3", "glass"]:
+            await pg.evaluate("t => app.applyTheme(t)", tid)
+            await pg.wait_for_timeout(150)
+            r = await pg.evaluate("""() => ({ th: document.documentElement.dataset.theme, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth,
+                bg: '#' + app.viewer.background.getHexString(), css: getComputedStyle(document.documentElement).getPropertyValue('--view-bg').trim() })""")
+            check("theme %s: applied, no horizontal overflow, 3D background = theme --view-bg" % tid,
+                  r["th"] == tid and r["sw"] <= r["cw"] and r["bg"] == r["css"], r)
+            await pg.screenshot(path=os.path.join(TMP, "theme_%s.png" % tid))
+        check("themes load without console errors", len(errs) == nerr, errs[nerr:nerr + 3])
+        await pg.evaluate("app.applyTheme('classic')")
         rt = await pg.evaluate("""() => { const strip = (o) => { o = JSON.parse(JSON.stringify(o)); delete o.camera; return JSON.stringify(o); };
             app.change('x', [{kind:'global', id:'', key:'explode', value: 0.3}]); const s1 = app.saveSession(); app.resetSession(); const mid = strip(app.saveSession());
             app.loadSession(JSON.parse(JSON.stringify(s1))); return [strip(s1) === strip(app.saveSession()), mid !== strip(s1)]; }""")
-        check("reset session, then load session restores everything (labels, section, groups)", rt[0] and rt[1], rt)
+        check("reset session, then load session restores everything (callouts, section, groups)", rt[0] and rt[1], rt)
         await pg.evaluate("app.capture.secs.innerHTML = '<option value=1>1</option>'")
         async with pg.expect_download(timeout=20000) as dl2:
             await pg.evaluate("app.capture.record()")
@@ -363,6 +747,137 @@ async def main():
         vp = os.path.join(TMP, v.suggested_filename)
         await v.save_as(vp)
         check("WebM recording downloads", vp.endswith(".webm") and os.path.getsize(vp) > 1000)
+
+        # --- layout: tabs. Left: Parts | Groups | Callouts | BOM. Right: Part | Explode | Display | Camera | Section | Output.
+        left_tabs = await pg.evaluate("[...document.querySelectorAll('#left .tab')].map(t => t.textContent)")
+        right_tabs = await pg.evaluate("[...document.querySelectorAll('#right .tab')].map(t => t.textContent)")
+        check("left tabs are Parts | Groups | Callouts | BOM", left_tabs == ["Parts", "Groups", "Callouts", "BOM"], left_tabs)
+        check("right tabs are Part | Explode | Display | Camera | Section | Output", right_tabs == ["Part", "Explode", "Display", "Camera", "Section", "Output"], right_tabs)
+        await pg.evaluate("""() => { const m = app.model, ids = m.parts.map(p => p.id);
+            app.stack.clear();
+            app.change('setup', [{kind: 'part', id: ids[5], key: 'explodeStep', value: 2}, {kind: 'part', id: ids[6], key: 'explodeDir', value: 'dist'},
+              {kind: 'part', id: ids[6], key: 'explodeDist', value: -78.0037}, {kind: 'part', id: ids[7], key: 'explodeStep', value: 1}, {kind: 'part', id: ids[8], key: 'offset', value: 12.34}]);
+            app.setBom('show', {show: true}); }""")
+
+        # --- Explode tab: the explode value follows the toolbar, Speed sets app.playSeconds, the sequence table is in step order
+        await pg.evaluate("app.showTab('explode')")
+        await pg.wait_for_timeout(200)
+        await pg.fill("#explodePanel .numfield input >> nth=0", "40")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        xs = await pg.evaluate("[app.model.globals.explode, document.getElementById('explode').value, document.getElementById('explodeNum').value]")
+        check("Explode tab: % field sets the explode value and the toolbar follows", abs(xs[0] - 0.4) < 1e-9 and xs[1] == "40" and xs[2] == "40", xs)
+        await pg.evaluate("""() => { const e = document.getElementById('explode'); e.value = 70; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }""")
+        await pg.wait_for_timeout(100)
+        xs = await pg.evaluate("[document.querySelector('#explodePanel [data-role=explode-slider]').value, document.querySelector('#explodePanel .numfield input').value]")
+        check("Explode tab: slider and % field follow the toolbar slider", xs == ["70", "70"], xs)
+        await pg.fill("#explodePanel [data-role=speed] input", "5")
+        await pg.keyboard.press("Enter")
+        ps = await pg.evaluate("[app.playSeconds, localStorage.getItem('sev.playSeconds')]")
+        check("Explode tab: Speed field sets app.playSeconds (kept per browser)", ps == [5, "5"], ps)
+        await pg.fill("#explodePanel [data-role=speed] input", "3")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        await pg.evaluate("app.change('e0', [{kind: 'global', id: '', key: 'explode', value: 0}])")
+        await pg.wait_for_timeout(150)
+        seq = await pg.evaluate("""() => { const m = app.model;
+            const units = new Set(m.parts.map(p => m.unitOf(p)));
+            const want = [...units].filter(u => u.explodeDir !== 'auto' || u.explodeDist != null || (u.explodeStep || 0) > 0 || Math.abs(u.offset) > 1e-9)
+              .sort((a, b) => (a.explodeStep || 0) - (b.explodeStep || 0) || a.name.localeCompare(b.name)).map(u => u.id);
+            const rows = [...document.querySelectorAll('#explodePanel .seq-row')];
+            return {want, got: rows.map(r => r.dataset.unit), steps: rows.map(r => r.querySelector('.numfield input').value), n: want.length}; }""")
+        check("Explode tab: sequence table lists the moved units in step order (step shown from 1)",
+              seq["got"] == seq["want"] and seq["n"] >= 3 and seq["steps"] == sorted(seq["steps"]) and seq["steps"][0] == "1" and seq["steps"][-1] == "3", seq)
+        first_id = seq["got"][1]
+        await pg.locator("#explodePanel .seq-row .name").nth(1).click()
+        await pg.wait_for_timeout(150)
+        sel = await pg.evaluate("[...app.selection.ids]")
+        check("Explode tab: click a sequence row selects its unit (row highlighted)", sel == [first_id] and await pg.evaluate("document.querySelectorAll('#explodePanel .seq-row.selected').length") == 1, [sel, first_id, seq["got"]])
+        n0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#explodePanel .seq-row").nth(0).locator(".nf-btn").nth(1).click()
+        await pg.wait_for_timeout(150)
+        st2 = await pg.evaluate(f"[app.model.unitOf(app.model.partById.get('{seq['got'][0]}')).explodeStep, app.stack.undoList.length - {n0}]")
+        check("Explode tab: step [+] in a row sets the step (stored from 0) in one undo step", st2 == [1, 1], st2)
+        await pg.evaluate("app.stack.undo()")
+        check("Explode tab: Video box with the record button is here, not in the Output tab",
+              await pg.is_visible("#explodePanel button:has-text('Record explode')") and await pg.locator("#capture button:has-text('Record explode')").count() == 0)
+
+        # --- Part tab: Step shown from 1 (of N), numbers rounded for display, different values show the placeholder and typing sets all
+        ids9 = await pg.evaluate("app.model.parts.map(p => p.id)")
+        await pg.evaluate(f"app.showTab('part'); app.clearCallout(); app.selection.set(['{ids9[6]}'], '{ids9[6]}')")
+        await pg.wait_for_timeout(200)
+        pv = await pg.evaluate("""() => [...document.querySelectorAll('#props .field')].map(f => [f.querySelector('label').textContent, (f.querySelector('input[type=text]') || {}).value, f.textContent])
+            .filter(x => ['Distance', 'Step', 'Offset'].includes(x[0]))""")
+        check("Part tab: Distance -78.0037 shows rounded to the 0.1 mm grid (-78); the model keeps full precision",
+              any(x[0] == "Distance" and x[1] == "-78" for x in pv), pv)
+        check("Part tab: explode step is shown from 1 as 'Step 1 of 3'", any(x[0] == "Step" and x[1] == "1" and "of 3" in x[2] for x in pv), pv)
+        nu0 = await pg.evaluate("app.stack.undoList.length")
+        await pg.locator("#props .field:has(label:text-is('Distance')) input[type=text]").focus()
+        await pg.evaluate("document.activeElement.blur()")
+        check("focus and leave a rounded field changes nothing (no undo step, full precision kept)",
+              await pg.evaluate(f"[app.model.partById.get('{ids9[6]}').explodeDist, app.stack.undoList.length]") == [-78.0037, nu0])
+        await pg.evaluate(f"app.selection.set(['{ids9[8]}', '{ids9[0]}'], '{ids9[0]}')")
+        await pg.wait_for_timeout(200)
+        mv = await pg.evaluate("[document.querySelector('#props [data-role=offset] input').value, document.querySelector('#props [data-role=offset] input').placeholder]")
+        check("multi-selection: different offsets show empty with the placeholder (em dash)", mv == ["", "—"], mv)
+        await pg.fill("#props [data-role=offset] input", "5")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(100)
+        check("multi-selection: typing a value sets all selected parts",
+              await pg.evaluate(f"[app.model.partById.get('{ids9[8]}').offset, app.model.partById.get('{ids9[0]}').offset]") == [5, 5])
+        await pg.evaluate("app.stack.undo()")
+        await pg.evaluate("app.selection.clear()")
+
+        # --- every left and right tab at 1280x720 and 1366x768: no clipping, no horizontal overflow
+        await pg.evaluate("""() => { app.viewer.setView('iso'); const m = app.model; app.selection.set(m.parts.slice(2, 4).map(p => p.id));
+            if (!m.globals.callouts.length) app.addCalloutsForVisible('part'); app.selectCallout(m.globals.callouts[0].id); }""")
+        for (vw, vh) in [(1280, 720), (1366, 768)]:
+            await pg.set_viewport_size({"width": vw, "height": vh})
+            await pg.wait_for_timeout(250)
+            bad_all = {}
+            for tab in ["parts", "groups", "callouts", "bom", "part", "explode", "display", "camera", "section", "output"]:
+                await pg.evaluate("t => app.showTab(t)", tab)
+                await pg.wait_for_timeout(150)
+                r = await pg.evaluate("""(tab) => { const page = document.getElementById('tab-' + tab), q = page.getBoundingClientRect(), bad = [];
+                    const pane = page.parentElement.getBoundingClientRect();
+                    for (const e of page.querySelectorAll('*')) {
+                      if (e.closest('.tree') || e.tagName === 'OPTION') continue;
+                      const r = e.getBoundingClientRect(); if (!r.width || !r.height) continue;
+                      if (r.right > q.right + 1.5 || r.left < q.left - 1.5) bad.push('out:' + e.tagName + '.' + e.className);
+                      if ((e.tagName === 'INPUT' && /text|search/.test(e.type) || e.tagName === 'SELECT') && e.scrollWidth > e.clientWidth + 1) bad.push('clip:' + e.tagName + '.' + (e.value || '').slice(0, 14));
+                      if (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1) bad.push('btn:' + e.textContent);
+                    }
+                    const tabs = [...page.parentElement.querySelectorAll('.tab')].map(t => t.getBoundingClientRect());
+                    if (tabs.some(t => t.right > pane.right + 1 || t.left < pane.left - 1)) bad.push('tabbar');
+                    return {sw: page.scrollWidth, cw: page.clientWidth, w: Math.round(q.width), bad: bad.slice(0, 4)}; }""", tab)
+                if r["sw"] > r["cw"] or r["bad"]:
+                    bad_all[tab] = r
+            check("no clipping or horizontal overflow in any left or right tab at %dx%d" % (vw, vh), not bad_all, bad_all)
+        await pg.set_viewport_size({"width": 1366, "height": 768})
+        await pg.evaluate("app.clearCallout(); app.selection.clear(); app.showTab('parts'); app.showTab('part')")
+
+        # --- fieldset fold: click the legend; the state stays after a reload (per browser); default open
+        pg2 = await ctx.new_page()
+        await pg2.goto(BASE + "index.html")
+        await pg2.wait_for_function("window.app")
+        await pg2.evaluate("app.showTab('display')")
+        await pg2.wait_for_timeout(200)
+        open0 = await pg2.evaluate("document.querySelectorAll('#right fieldset.folded').length")
+        await pg2.locator("#tab-display legend:has-text('Edges')").click()
+        f1 = await pg2.evaluate("""() => { const fs = [...document.querySelectorAll('#tab-display fieldset')].find(f => f.querySelector('legend').textContent === 'Edges');
+            return [fs.classList.contains('folded'), getComputedStyle(fs.querySelector('.btn-row')).display]; }""")
+        check("fieldsets are open by default; a click on the legend folds the box", open0 == 0 and f1 == [True, "none"], [open0, f1])
+        await pg2.reload()
+        await pg2.wait_for_function("window.app")
+        await pg2.wait_for_timeout(300)
+        f2 = await pg2.evaluate("""() => { const fs = [...document.querySelectorAll('#tab-display fieldset')].find(f => f.querySelector('legend').textContent === 'Edges');
+            return [app.tab, fs.classList.contains('folded'), fs.querySelector('legend').getAttribute('aria-expanded')]; }""")
+        check("fieldset fold state persists after a reload", f2 == ["display", True, "false"], f2)
+        await pg2.locator("#tab-display legend:has-text('Edges')").click()
+        check("a second click opens the box again (state saved)", await pg2.evaluate("document.querySelectorAll('#right fieldset.folded').length") == 0
+              and "Edges" not in (await pg2.evaluate("localStorage.getItem('sev.fold')")))
+        await pg2.close()
+        await pg.bring_to_front()
 
         # --- cancel a load: the old model stays
         await pg.evaluate("""async () => { const buf = await (await fetch('samples/stress_201.step')).arrayBuffer(); app.stack.clear(); app._loadBuffer(buf, 'stress_201.step'); }""")
@@ -385,6 +900,13 @@ async def main():
             return {parts: app.model.parts.length, msRender: tt[10], msPick: pk[5]}; }""")
         check("200-part assembly loads", perf["parts"] == 201, perf)
         print("   software GL (no GPU), median: %.1f ms per frame with edges, %.1f ms per pick" % (perf["msRender"], perf["msPick"]))
+
+        # --- axis indicator: six half-axes draw without error and put ink in the corner
+        tri = await pg.evaluate("""() => { const a = app.annotations, cv = document.createElement('canvas');
+            cv.width = a.canvas.width; cv.height = a.canvas.height; const g = cv.getContext('2d');
+            a._drawTriad(g, 1); const d = g.getImageData(0, 0, cv.width, cv.height).data; let n = 0;
+            for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; }""")
+        check("axis indicator draws six half-axes", tri > 200, tri)
 
         check("no console errors", len([e for e in errs if "GPU stall" not in e]) == 0, errs[:5])
         await b.close()

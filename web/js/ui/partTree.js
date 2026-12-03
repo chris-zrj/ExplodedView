@@ -143,10 +143,15 @@ export class PartTree {
       const [box, sw, name, tag, axis] = /** @type {any[]} */ ([...row.children]);
       box.checked = p.visible;
       sw.style.background = model.displayColor(p);
+      // Corner mark: own part color (top right) or group color (bottom right).
+      const src = model.colorSource(p);
+      sw.classList.toggle('own', src.kind === 'part');
+      sw.classList.toggle('grp', src.kind === 'group');
+      sw.title = src.label;
       if (name.classList.contains('name')) name.textContent = p.name;
       const g = p.group ? model.groups.get(p.group) : null;
       tag.hidden = !g;
-      if (g) { tag.textContent = g.name; tag.style.borderColor = g.color; }
+      if (g) { tag.textContent = g.name; tag.style.borderColor = g.color || ''; }
       axis.textContent = axisLabel(model, p);
       row.classList.toggle('hidden-part', !p.visible);
       row.classList.toggle('selected', this.selection.has(id));

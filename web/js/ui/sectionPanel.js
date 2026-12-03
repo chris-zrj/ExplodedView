@@ -1,6 +1,7 @@
 // Section tab: up to 3 planes (X, Y, Z), slice or cutaway, caps, hatch, and which parts are cut.
 import { h, field } from './dom.js';
 import { clone, HATCH_TYPES } from '../partModel.js';
+import { liveNum, nudgeInModelUnits } from './numField.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -35,13 +36,11 @@ export class SectionPanel {
       const on = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: pl.on }));
       on.addEventListener('change', () => set(`Section ${pl.axis.toUpperCase()} ${on.checked ? 'on' : 'off'}`, { planes: planes({ on: on.checked, at: snap(at) }) }));
       const slider = /** @type {HTMLInputElement} */ (h('input', { type: 'range', min: lo, max: hi, step: grid, value: snap(at) }));
-      const num = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: grid, value: snap(at).toFixed(dec), title: 'Plane position' }));
       const le = app.liveEdit('Move section');
       const mk = (v) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, planes: planes({ at: snap(v), on: true }) } }];
-      slider.addEventListener('input', () => { num.value = snap(Number(slider.value)).toFixed(dec); le.preview(mk(Number(slider.value))); });
+      const num = liveNum(app, 'Move section', (v) => mk(/** @type {number} */ (v)), { kind: 'length', value: snap(at), title: 'Plane position', unit: '', digits: dec });
+      slider.addEventListener('input', () => { num.setValue(snap(Number(slider.value))); le.preview(mk(Number(slider.value))); });
       slider.addEventListener('change', () => le.commit(mk(Number(slider.value))));
-      num.addEventListener('change', () => { const v = Number(num.value); if (isFinite(v)) app.change('Move section', mk(v)); });
-      num.addEventListener('keydown', (e) => e.stopPropagation());
       const flip = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: pl.flip }));
       flip.addEventListener('change', () => set('Flip section', { planes: planes({ flip: flip.checked, at: snap(at) }) }));
       fsP.append(h('div', { class: 'plane-row' },
@@ -85,15 +84,11 @@ export class SectionPanel {
     const ht = /** @type {HTMLSelectElement} */ (h('select', {}, ...HATCH_TYPES.filter(([v]) => v !== 'none').map(([v, t]) => h('option', { value: v, selected: hd.type === v }, t))));
     ht.addEventListener('change', () => setH('Hatch type', { type: ht.value, on: true }));
     fsH.append(field('Pattern', ht));
-    const ang = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 15, value: hd.angle }));
-    ang.addEventListener('change', () => setH('Hatch angle', { angle: Number(ang.value) || 0 }));
-    fsH.append(field('Angle', ang, h('span', {}, '°')));
-    const sp = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 'any', min: 0, value: hd.spacing ?? '', placeholder: 'auto ' + (m.radius / 25).toFixed(1) }));
-    sp.addEventListener('change', () => setH('Hatch spacing', { spacing: sp.value === '' ? null : Math.max(1e-6, Number(sp.value)) }));
-    fsH.append(field('Spacing', sp, h('span', {}, unit)));
-    const wd = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 0.5, min: 0.5, max: 6, value: hd.width }));
-    wd.addEventListener('change', () => setH('Hatch width', { width: Math.max(0.5, Math.min(6, Number(wd.value) || 1)) }));
-    fsH.append(field('Line width', wd, h('span', {}, 'px')));
+    const hnum = (label, key, o) => liveNum(app, label, (v) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, hatch: { ...m.globals.section.hatch, [key]: v } } }], o);
+    fsH.append(field('Angle', hnum('Hatch angle', 'angle', { kind: 'angle', value: hd.angle })));
+    fsH.append(field('Spacing', hnum('Hatch spacing', 'spacing', { kind: 'length', value: hd.spacing ?? null, min: 1e-6, allowEmpty: true, digits: 2,
+      placeholder: 'auto ' + (m.radius / 25).toFixed(1), step: () => nudgeInModelUnits() / 10 })));
+    fsH.append(field('Line width', hnum('Hatch width', 'width', { kind: 'px', value: hd.width, min: 0.5, max: 6 })));
     fsH.append(field('Line color', app.colorEdit('Hatch color', hd.color, (x) => [{ kind: 'global', id: '', key: 'section', value: { ...m.globals.section, hatch: { ...m.globals.section.hatch, color: x } } }])));
     const vary = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: hd.vary }));
     vary.addEventListener('change', () => setH('Hatch vary', { vary: vary.checked }));

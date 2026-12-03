@@ -38,9 +38,11 @@ export class CapturePanel {
     const fv = h('fieldset', {}, h('legend', {}, 'Video'));
     this.vmode = /** @type {HTMLSelectElement} */ (h('select', {}, h('option', { value: 'both' }, 'Explode, then assemble'), h('option', { value: 'out' }, 'Explode only'), h('option', { value: 'in' }, 'Assemble only')));
     fv.append(field('Motion', this.vmode));
-    fv.append(field('Length', this.secs, this.recBtn));
-    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Part tab).'));
-    el.append(fv);
+    fv.append(field('Length', this.secs));
+    fv.append(h('div', { class: 'btn-row' }, this.recBtn));
+    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Explode tab).'));
+    /** The Video box. The Explode tab shows it. */
+    this.videoEl = fv;
 
     $('btnZip').addEventListener('click', () => this.downloadZip());
     $('btnClearShots').addEventListener('click', () => { this.shots.forEach((s) => URL.revokeObjectURL(s.url)); this.shots = []; this.renderStrip(); });
@@ -101,6 +103,7 @@ export class CapturePanel {
   async record() {
     const app = this.app;
     if (!app.model) return;
+    app._stopPlay('commit'); // Play would move the explode value during the video
     const model = app.model;
     const start = model.globals.explode;
     const peak = start > 0.05 ? start : 1;

@@ -1,6 +1,6 @@
 # ExplodedView
 
-Simple STEP file interface for creating exploded views with labels.
+Simple STEP file interface for creating exploded views with callouts and a parts list (BOM).
 
 Open a STEP assembly, move each part along one locked axis, and capture
 screenshots. The app runs on your computer. The STEP file stays on your computer.
@@ -38,7 +38,7 @@ environment variable `SEV_WINDOW`). If you start the app while it is already
 running, it only opens it again.
 
 The app uses port 47820, so the browser keeps your settings (theme, view options,
-recent colors) between starts. If something else uses that port, the app takes a
+nudge step, recent colors) between starts. If something else uses that port, the app takes a
 free port for that run (settings of that run are not kept).
 
 Close the window (or File > Exit) to stop. The server stops 3 to 10 seconds
@@ -79,88 +79,215 @@ Other options:
 
 1. Drop a `.step` or `.stp` file on the window, or click **Open file**.
    Click **Load the sample assembly** to try `samples/sample_assembly.step`.
-2. Click a part (in 3D or in the list) to select it. Ctrl+click adds or removes.
+2. Click a part (in 3D or in the Parts list) to select it. Ctrl+click adds or removes.
    Shift+click in the list selects a range.
 3. Drag a part with the left mouse button (or one finger). The part moves on its
    axis only. Drag on empty space to turn the camera. Alt+drag on a part also
    turns the camera. Right button pans. The wheel zooms.
-4. Use the right panel to set the axis, the offset, the opacity, the color and
-   the group of the selected parts.
-4. The right panel has five tabs: **Part** (axis, offset, color, label of the
-   selected parts), **View** (color mode, edges, traces, quality, theme, camera),
-   **Section**, **Labels** (style) and **Output** (screenshots, video, session).
+4. Set the values of the selected parts in the right pane's **Part** tab: axis,
+   offset, color, group and callouts.
 5. Click **Capture** (or push P). Set the scale, the background and the overlays
    in the **Output** tab.
 6. Wrong file? **Cancel** in the progress box stops a load. **File > Close
    model** empties the window. **File > Reset session** undoes all edits in one
    step (Ctrl+Z brings them back).
 
-Keys: Space view cube, Ctrl+O open, Ctrl+S save session, Ctrl+Z undo, Ctrl+Shift+Z or Ctrl+Y redo,
-P capture, F fit, E edges, L labels, S section on/off, H hide, Shift+H show all,
-I isolate, G ghost others, Ctrl+A select all, Esc clear the selection or stop an
-axis pick. Double-click a name in the list to rename it.
+## Layout
 
-Colors: every color button opens a drop-down: **Auto: distinct from nearby
-parts** (picks a color that is easy to tell apart from the parts around it),
-**Default** (group or color mode), distinct colors first, then metals (steel,
-aluminum, brass, copper...), grays, light and dark colors, your recent colors, a
-**Hex** box (`#FF8800`, `FF8800` or `#F80`, then Enter) and **More colors…**
-(system picker). Move the pointer over a color to see it at once; click to keep
-it; Esc goes back.
+The left pane has four tabs: **Parts**, **Groups**, **Callouts** and **BOM**.
+The right pane has six tabs: **Part**, **Explode**, **Display**, **Camera**,
+**Section** and **Output**. The toolbar has the Explode slider, Play, the view
+buttons, Labels (callouts on or off) and the Nudge step.
 
-Edit > **Auto color selected / all parts** does the same for many parts at once
-(one undo step). The **By part** color mode uses the same rule: parts that touch
-or are close get different colors; the same part far away may repeat a color.
+- **Part**: axis, offset, color, group and trace line of the selected parts. Above
+  them, the Callout box of a selected callout, and "Callouts on this part".
+- **Explode**: the Explode value, Play and its speed, the auto gap, the step
+  table and the video.
+- **Display**: color scheme and overrides, edges, trace lines, quality and theme.
+- **Camera**: projection, views, model frame, fixed image scale and saved views.
+- **Section**: section planes, slice or cutaway, caps and hatch.
+- **Output**: screenshots and session files. (The video is in the Explode tab.)
+
+Each box in a panel has a title (the legend). Click the title to fold the box.
+The folded boxes stay folded in this browser.
+
+## Number fields
+
+Every number field has a **[−]** and a **[+]** button. You can also type in the field.
+
+- Click **[+]** or **[−]** for one step. Hold the button to repeat the step.
+  The whole repeat is one undo step.
+- **Shift+click**: ten times the step. **Alt+click**: one tenth of the step.
+- Length fields use the **Nudge** step. It is in the toolbar: 1, 5, 10, 25, 50
+  or 100 mm. The default is 10 mm. The choice stays in this browser.
+- Math works in the field: `2*(10+5)`, `-3/4`, `25.4*2`.
+- Length fields accept units: `mm`, `cm`, `m`, `in` (or `"`) and `ft`. A number
+  without a unit uses the model unit.
+- Press Enter to apply the text. A red outline means the text is not valid. Press
+  Esc to go back to the value.
+- The mouse wheel and dragging do not change a number.
+
+## Explode and Play
+
+The toolbar **Explode** slider and its **%** field go from 0 to 100 %. 0 % is
+assembled. 100 % is your exploded layout. Each part (or group) has an explode
+**Mode** in the Part tab: Auto (away from center), Auto, + side, Auto, − side,
+**Distance** or Do not move. Each part also has a **Distance** and a **Step**.
+Steps move one after the other: step 1 first, then 2, and so on, on the slider
+and in the video.
+
+Easy way: set Explode to 0, drag parts where they must go, then click **Set
+moved parts as exploded** (Explode tab), or **Set from current place** (Part tab,
+for the selection).
+
+**Play** (toolbar button, or the K key) moves the explode value from 0 to 100 %
+and back to 0 % in a loop. One sweep takes 3 seconds by default. Set the speed in
+the Explode tab (0.5 to 120 seconds for one sweep). Click Play again or press K
+to stop. Stopping keeps the value, as one undo step. Undo stops Play and goes
+back to the value from before Play.
+
+The video can play explode and assemble, explode only, or assemble only.
+
+## Colors
+
+One **color scheme** gives the color of every part. Overrides come first:
+
+1. **Part color**: set in the Part tab, or with the color drop-down.
+2. **Group color**: set in the Groups list. It applies to all parts of the group.
+3. **Scheme** (Display tab): **From STEP**, **Distinct (by part)**, **By axis**
+   or **Single color**.
+
+**Distinct** gives each part a color that is easy to tell apart from the parts
+near it. Parts that touch or are close get different colors. With **Same name,
+same color** on, parts with the same name get the same color. **Shuffle colors**
+gives another arrangement of the Distinct colors.
+
+Every color button opens a drop-down: **Automatic** (no part color; the group or
+the scheme gives the color), **Auto: distinct from nearby parts**, a standard
+palette, your recent colors, a **Hex** box (`#FF8800`, `FF8800` or `#F80`, then
+Enter) and **More colors…** (system picker). Move the pointer over a color to
+see it at once; click to keep it; Esc goes back.
+
+Edit menu: **Auto color selected (distinct)** and **Auto color all parts
+(distinct)** give parts a distinct part color (one undo step). **Clear part
+colors** removes the part colors of the selection or of all parts. **Reset all
+colors** removes the part and group colors and sets the scheme to From STEP.
 
 Selected parts get a blue glow around their outline (also seen through other
 parts). Screenshots leave it out unless you tick "Selection highlight" (Output).
 
-Explode: each part (or group) has an explode **Mode** (Auto, Auto + side, Auto −
-side, **Distance**, Do not move), a **Distance** (where it is at Explode 100 %:
-offset + distance) and a **Step** (Part tab). Steps move one after the other:
-step 0 first, then 1, and so on, on the slider and in the video. Easy way: set
-Explode to 0, drag parts where they must go, then click **Set from current
-place** (Part tab, for the selection) or **Set moved parts as exploded** (View tab,
-for all). Explode 0 % is then assembled and 100 % is your layout; above 100 %
-goes further. The View tab also sets the auto gap (in mm). The video can play
-explode and assemble, explode only, or assemble only.
+## Callouts
 
-Camera: **Space** opens the view selector cube (6 faces, 12 edges, 8 corners). A
+A callout is one text box or balloon with leader lines to one or more parts. It
+replaces the old part labels and notes. A callout has a style: **Box**,
+**Underline**, **Text only** or **Balloon** (a circle with the item number).
+
+- **Label selected** (Callouts tab, or "Callouts on this part" in the Part tab)
+  makes one callout for the selected parts. Balloon style makes one balloon per
+  BOM item. Each balloon points to all copies of its item in the selection.
+- **Add callouts for all visible parts** is a one-time command. Choose **one
+  per part** or **one per item**. Parts that already have a callout get no new one.
+  There is no live mode.
+- **Click** a callout in the view or in the list to select it. Its parts get the
+  selection glow. Its **Callout** box shows at the top of the Part tab, and its
+  row is highlighted in the Callouts list. Type in the box to change the text.
+  The change is live. One undo step is made when you leave the box.
+- **Ctrl+click** adds callouts to the selection.
+- **Drag** a callout to move it. Drag a small square at an anchor to move the
+  anchor to another point of the part. The anchor moves with the part.
+- **Delete** deletes the selected callouts. Undo brings them back.
+- **Snap**: the box snaps to a grid (8 px by default) and to the left and top
+  edges of other callouts. Set the grid and turn snap on or off in the Callouts
+  tab. Hold **Alt** while you drag for no snap.
+- **Align** (left, right, top, bottom; two or more), **Distribute** (horizontal
+  or vertical; three or more) and **Arrange** (moves boxes apart so they do not
+  overlap; the leaders keep their anchors).
+- **Show all / Hide all** and the toolbar **Labels** button (L) show or hide all
+  callouts.
+- The Callout box also has the targets (remove one with its x), **Add selected
+  parts** and **Remove selected parts**, **Reset place**, **Center anchors** and
+  **Delete**.
+
+Text uses placeholders. They are filled when the callout is drawn:
+
+| Placeholder | Value |
+|---|---|
+| `{name}` | Part name. For parts with one source name, the source name. |
+| `{qty}` | Number of target parts. |
+| `{item}` | BOM item number. |
+| `{desc}` | BOM description. |
+
+Empty text uses the default. One part: its name. Several parts with one source
+name: `4X name` (ASME style). Other groups of parts: the names joined by commas.
+A balloon shows `{item}`. With **Show qty ("4X") next to balloons**, a balloon
+with several copies also shows the quantity.
+
+**Leader**: **One line to each part**, or **Branch (one trunk)**. A branch leader
+runs from the box to one junction near the parts, then to each part.
+
+**Style** (Callouts tab, for new callouts and as the default): font, size, bold,
+text color, fill, border, border weight, and the leader (color, width, end: dot,
+arrow or none). A callout can have its own style: open **Own style** in its
+Callout box. Empty values use the default.
+
+An anchor in a cut-away region of a section moves to the part center. If the
+part center is cut away too, that target is not drawn.
+
+## Parts list (BOM)
+
+The BOM tab lists the parts by source name (the name of the part in the STEP
+file). Each source name is one item. The quantity is the number of parts with
+that name. Each item has an item number, a part number, a description and a
+quantity.
+
+- Automatic values are grey. Type a value to set your own. Click **auto** to
+  go back to the automatic values.
+- The quantity can count all parts, or only the visible parts (**Count visible
+  parts only**).
+- **Renumber** gives the items 1, 2, 3... in table order.
+- **Balloon all items** adds one balloon for each item.
+- **Show table in view** draws the table in the view and in screenshots. Drag the
+  table to move it. Set a title and the columns in the Table options. **Reset
+  place** puts the table back in the bottom right corner. The table uses the
+  callout font.
+
+## Themes
+
+Display tab > **Theme** (or View > Theme). The choices are Classic (light),
+Classic (dark), Modern light, Modern dark, Fluent (Windows), Material 3 (Google)
+and Liquid glass (Apple). Each theme is a set of variables. The choice stays in
+this browser.
+
+## Axis indicator
+
+The corner indicator (bottom left) shows the six directions of the screen axes:
++X −X +Y −Y +Z −Z. The directions that point away from you are dimmed. Turn it
+off or on in the View menu (Axis indicator). It is never in screenshots.
+
+## Camera and views
+
+**Space** opens the view selector cube (6 faces, 12 edges, 8 corners). A
 small cube is also in the top-right corner. The views use the **model
-orientation** (View tab): pick the up axis, or turn the model to the view you
+orientation** (Camera tab): pick the up axis, or turn the model to the view you
 want as Front and click **Front = this view**. Then Iso, Top, etc. are exact for
 that model. **View > Normal to face** looks straight at a face you click.
-**Perspective / Orthographic** is in the View menu and tab. The axis indicator
-(bottom left) and the cube are never in screenshots.
+**Perspective / Orthographic** is in the View menu and in the Camera tab. The
+axis indicator and the cube are never in screenshots.
 
-Fixed image scale (View tab > Image scale): the view becomes orthographic and the
+Fixed image scale (Camera tab): the view becomes orthographic and the
 zoom is locked to a drawing scale (for example 1 : 2 at 300 dpi). Every model you
 open gets the same scale, so images from different assemblies match.
 **From current view** takes the scale you see now. Capture at 2x gives twice the
 pixels per mm.
 
-Labels: turn them on with the **Labels** button (L) or mark single parts in the
-Part tab. Click a label: its text box opens in the Part tab, and the label
-changes while you type (Enter: new line). Drag a label to move it. Select its
-part, then drag the small square at the end of the leader to put the anchor on
-another point of the part. The Labels tab sets the font, size, colors, box style
-(box, underline, text only), box line weight and the leader (color, width, end:
-dot, arrow, none).
-
-Notes: a note is your own text. In the Labels tab, press **New note**, type the
-text, then select parts in the Parts list and press **Link selected**. A note
-linked to several parts has one leader line to each part, so one label can
-cover the same part used several times. A note can also stand alone as a
-text box on the view. Drag a note to move it. Notes show when Labels is not off.
-
-Trace lines (View tab): ASME Y14.2 line types (phantom, center, hidden,
+Trace lines (Display tab): ASME Y14.2 line types (phantom, center, hidden,
 continuous), weight thin 0.35 mm or thick 0.7 mm, dash size. Parts of a line
 behind a solid part are hidden, or drawn as a hidden line. Each part can show or
 hide its own trace line (Part tab > Trace line).
 
-Groups: a group moves as one unit. Pick a group color (or tick its box in the
-Groups list) to paint only its parts. The other parts keep their colors in every
-color mode.
+Groups: a group moves as one unit. Pick a group color in the Groups list to
+color its parts. A group color is an override: it applies over the color scheme,
+and a part color still wins.
 
 Section: up to three planes (X, Y, Z). Positions are in model units on a 0.1 mm
 grid; **Origin** puts a plane at 0, **Center** at the model center, **Look at**
@@ -171,34 +298,46 @@ fill the cut faces. **Hatch**: ANSI31 (iron, general), ANSI32 (steel), ANSI33
 (bronze, brass), ANSI37 (lead, rubber), ANSI38 (aluminum), with angle, spacing,
 line width and color. The default can vary angle and spacing between parts, as on
 a drawing; each part can have its own hatch (Part tab > Section). "Cut selected
-only" makes a cutaway of some parts and keeps the others whole. Trace lines and
-labels in cut-away regions are hidden too.
+only" makes a cutaway of some parts and keeps the others whole. Trace lines in
+cut-away regions are hidden too.
 
 Screenshots go to the **Screenshots** strip under the 3D view (always there, so
 the view does not change size between shots).
+
+Keys: Space view cube, Ctrl+O open, Ctrl+S save session, Ctrl+Z undo,
+Ctrl+Shift+Z or Ctrl+Y redo, P capture, F fit, E edges, L callouts, K Play or
+pause, S section on/off, H hide, Shift+H show all, I isolate, G ghost others,
+Ctrl+A select all, Delete delete the selected callouts, Esc clear the selection
+(parts or callouts) or stop an axis pick. Double-click a name in the list to rename it.
 
 ## Features
 
 - Load: drag and drop, Open file, assembly tree, one part per body, STEP names
   and colors, progress box, clear error box, units and part count in the status bar.
-- Part list: tree with sub-assemblies, visibility box, color swatch, name, axis,
+- Parts list: tree with sub-assemblies, visibility box, color swatch, name, axis,
   rename, hide, show, isolate, multi-select, filter, user groups.
 - Axis drag: global X, Y, Z or Auto (PCA, snap to a global axis below 5°), custom
   axis from two points or from a flat or round face, flip, numeric offset.
 - Reset one, reset selected, reset all. Undo and redo for all moves and property
   changes (command pattern).
 - Opacity per part, global opacity, Ghost others. Transparent parts do not write depth.
-- Color picker per part. Color modes: From STEP, By part, By group, By axis, Single color.
-  Reset colors.
+- Colors: one scheme (From STEP, Distinct, By axis, Single color), part and group
+  overrides, same name same color, color drop-down with a hex box.
+- Callouts: text boxes, underlines, plain text and balloons with one or more
+  leaders; placeholders; snap, align, distribute and arrange; Ctrl+click
+  selection; old labels and notes are converted.
+- BOM: items by source name with your own item numbers, part numbers, descriptions
+  and quantities; table in the view and in screenshots; balloons for items.
+- Number fields with [−] and [+], Shift and Alt steps, a nudge step, math and units.
 - Screenshots of the 3D canvas only: 1x, 2x, 4x, transparent or solid background,
   overlays on or off, download PNG, copy to the clipboard, thumbnail strip
   (download, copy, delete, restore camera), Download all as ZIP.
-- Extras: Explode slider with a per-part direction (auto, +, −, none), trace
-  lines (style: color, width, dashed), session save and load (JSON, also by
+- Extras: Explode slider (0 to 100 %) with Play, per-part explode modes, steps,
+  trace lines (style: color, width, dashed), session save and load (JSON, also by
   drag and drop), standard views, Fit, camera bookmarks, B-rep edges, section
-  planes with caps (slice or cutaway, per-part), callout labels with draggable
-  boxes and anchors (in screenshots too), WebM video of explode and assemble,
-  classic light and dark theme.
+  planes with caps (slice or cutaway, per-part), axis indicator with six
+  directions, WebM video of explode and assemble, seven themes (Classic light and dark,
+  Modern light and dark, Fluent, Material 3 and Liquid glass).
 - Quality: smooth, antialiased edge lines (fat lines), no lines inside fillets
   and chamfers (only B-rep face borders), tangent edges on/off, mesh quality
   (draft, normal, fine) with Reload that keeps your edits, supersampling.
@@ -207,25 +346,36 @@ the view does not change size between shots).
 
 ```
 run.py                      launcher (standard library only)
-web/index.html              page and import map
+web/index.html              page, toolbar, tabs and the Controls dialog
 web/css/app.css             layout and themes
 web/js/stepLoader.worker.js STEP reader (classic worker, occt-import-js)
 web/js/heartbeat.worker.js  heartbeat to run.py every 2 s
 web/js/geomMath.js          PCA, rigid match, ray/line math (pure functions)
 web/js/edges.js             B-rep feature edges (pure function)
-web/js/annotations.js       callout labels (2D layer, also in screenshots) and axis indicator
+web/js/colors.js            distinct colors and the neighbor rule (pure functions)
+web/js/callouts.js          callout data, text placeholders, snap, align, arrange (pure functions)
+web/js/bom.js               BOM items, overrides and renumber (pure functions)
+web/js/expr.js              safe math and unit parser for number fields (no eval)
+web/js/annotations.js       callouts, balloons and BOM table (2D layer, also in screenshots); axis indicator
+web/js/fonts.js             font list for callouts and the BOM table
 web/js/viewCube.js          view selector cube (26 views, own canvas)
-web/js/partModel.js         assembly model: parts, groups, axes, colors (no DOM)
+web/js/partModel.js         assembly model: parts, groups, axes, colors, callouts (no DOM)
 web/js/axisDrag.js          axis-drag math and pointer handling
 web/js/commands.js          command stack (undo/redo)
-web/js/session.js           session JSON save/load
+web/js/session.js           session JSON save/load and migration of versions 1 and 2
 web/js/scene.js             three.js viewer
 web/js/screenshot.js        PNG capture, clipboard, ZIP, WebM
 web/js/selection.js         selection state
+web/js/themes.js            theme list and background colors
+web/js/main.js              app wiring (App class), keys, menus, Play
+web/js/ui/numField.js       number field component ([−] [+], Shift, Alt, units)
+web/js/ui/calloutPanel.js   Callouts tab, Callout box and "Callouts on this part"
+web/js/ui/bomPanel.js       BOM tab (editable items and table options)
+web/js/ui/explodePanel.js   Explode tab (value, Play, steps, video)
+web/js/ui/fold.js           folding of the boxes in the panels (kept per browser)
 web/js/ui/*.js              menu bar, tabs, tree, panels, color drop-down, update dialog
 web/icon.png, web/icon.ico  app icon (made by tools/make_icon.py)
 run.pyw                     start with no console (Windows: double-click)
-web/js/main.js              app wiring
 web/js/tests.js, web/tests.html   unit tests (no framework)
 web/vendor/                 three.js r187, occt-import-js 0.0.23, JSZip 3.10.1
 tools/fetch_vendor.py       downloads the pinned libraries (standard library)
@@ -252,40 +402,53 @@ file hash is not the same as the committed copy.
 
 ## Tests
 
-- `python run.py --tests` runs 50 unit tests in the browser: axis-drag math,
-  PCA and snap, rigid match (repeated parts), B-rep edges, hex colors, painted
-  groups, label rules, command stack, reset session, session JSON round trip
-  (also old files), plane positions and grid, hatch defaults, per-part traces,
-  ASME patterns, view cube regions, distinct colors (Lab distance, neighbors),
-  explode distances and steps, auto gap, outline normals, newer session files,
-  groups, reset, explode, file names.
-- `tools/e2e_check.py` runs 61 checks in headless Chrome with the real UI: load
-  by drop, bad file error, mouse drag on the axis (GPU pick), reset one/all,
-  opacity, color drop-down (preview, Esc, hex, Automatic), painted group, color
-  modes, undo/redo, label drag, anchor drag, label text in the panel (live),
-  label line weight, labels in the PNG, 2x size, alpha channel, ZIP, P key,
-  section caps, pick on a cap, clipped traces, per-part traces, phantom pattern,
-  grid snap, Origin, per-part hatch, plane outline, Space cube, cube click, model
-  frame, Normal to, orthographic, fixed scale (3.78 px/mm at 1:1 96 dpi), cut
-  selected only, reset/load session, WebM, cancel load, close model, explode
-  set from current place, explode 100 % place, explode steps, Auto distinct
-  color, selection glow (not in screenshots), cap on a part moved 600 mm,
-  201-part load. 61 of 61 passed.
+- `python run.py --tests` runs about 80 unit tests in the browser. They cover the
+  axis-drag math, PCA and snap, rigid match (repeated parts), B-rep edges, hex
+  colors, colors (scheme, group overrides and migration), callouts (text,
+  placeholders, automatic place, snap, align, distribute, arrange), migration of
+  old labels and notes, BOM items and overrides, expressions and number fields,
+  the command stack, reset, session JSON round trip (also old files), plane
+  positions and grid, hatch defaults, per-part traces, ASME patterns, view cube
+  regions, explode distances and steps, auto gap, outline normals, newer session
+  files, groups and file names.
+- `tools/e2e_check.py` runs about 130 checks in headless Chrome with the real UI.
+  They cover load by drop, bad file error, mouse drag on the axis (GPU pick),
+  reset, opacity, the color drop-down, color schemes, undo and redo, callouts
+  (create, drag, anchor drag, text, style, balloons, selection), the BOM tab and
+  table, the Explode tab and Play, the number fields, the layout tabs, themes,
+  screenshots (labels, 2x size, alpha channel, ZIP), section caps and hatch,
+  traces, the view cube, fixed scale, WebM, session reset and load, close model,
+  and a 201-part load.
 - `run.py` with Chrome `--app` under Xvfb: window closed → server stopped in
   9.7 s (window killed, heartbeat timeout) and 3.5 s (normal close). A page
   reload does not stop the server.
 
 ## Session files and versions
 
-A session file has a `version` (now 2). The rules:
+A session file has a `version` (now 3). The rules:
 
-- **Newer app, older file:** loads. Settings that did not exist then get their
-  defaults. (Tested with version 1 files.)
+- **Newer app, older file:** version 1 and version 2 files load. Settings that
+  did not exist then get their defaults. (Tested with version 1 files.)
+  - Part labels become callouts. Notes become callouts. A note with no part becomes
+    a free text box.
+  - Label mode **Marked**: one callout for each part with its label shown.
+    Mode **All**: one callout for each visible part. Mode **Off**: no callouts
+    are shown, but labels with their own text or place stay as hidden callouts.
+  - Color mode **By part** becomes the Distinct scheme. Same name, same color is
+    off for these files. **By group** becomes the From STEP scheme. Each group
+    that has a color keeps it as a group color override. **By axis** and
+    **Single color** keep their scheme.
 - **Older app, newer file:** loads what that version knows; new settings are
-  skipped. Version 2 files also write the old plane position, so a version 1 app
-  still puts section planes in the right place. Things that version 1 does not
-  have (explode distances and steps, hatch, trace types, view frame) are not
-  used there.
+  skipped. Version 3 files also write the old fields, so a version 2 app still
+  shows most labels, notes and colors:
+  - `globals.labels.mode`, and `part.label` for each callout on one part.
+  - `globals.notes` for callouts with a free place.
+  - `globals.colorMode`, and the paint flag and color of each group.
+  - The old plane position (version 1 and 2 readers place the planes right).
+  - A callout with several parts and no free place is not written for version 2
+    readers. Balloons, the BOM settings and the callout style keys are not used there.
+    Things that version 2 does not have (explode distances and steps, hatch, trace
+    types, view frame) are not used there either.
 - When a file is newer than the app, the status bar says so.
 
 ## Known limits
@@ -323,12 +486,14 @@ A session file has a `version` (now 2). The rules:
 - Fixed scale needs the orthographic view; the wheel zoom is off while it is on.
 - The selection glow pushes the part outline out along smoothed normals. On very
   thin or concave parts the ring can be uneven by a pixel or two.
-- "By part" colors are made once per model (they stay the same while you move
+- Distinct colors are made once per model (they stay the same while you move
   parts). Edit > Auto color uses the current places.
+- Callouts are always on top of the model (no hiding behind parts).
+- The BOM groups parts by source name. Two different parts with the same name
+  are one item.
+- Number fields do not use the mouse wheel. Use the [−] and [+] buttons or type.
 - The Windows shortcut and `run.pyw` were not tested on Windows (no Windows
   machine here). The Linux shortcut and the no-console mode were tested.
-- Labels are always on top of the model (no hiding behind parts). A label whose
-  anchor is cut away by a section moves its anchor to the part center.
 - Screenshot size has a GPU limit (MAX_RENDERBUFFER_SIZE, often 16384 px). The
   app shows "size limited by the GPU" if it must reduce the size. Lines stay
   1 pixel wide at 2x and 4x.
@@ -354,10 +519,10 @@ A session file has a `version` (now 2). The rules:
    tested with Horn's quaternion method. A match within 1e-4 of the part size
    shares one BufferGeometry and gets its own rotation and position.
 3. **Data model without DOM or three.js.** `partModel.js` holds all CAD logic
-   (axes, offsets, groups, explode, colors). The viewer and the panels only read it.
+   (axes, offsets, groups, explode, colors, callouts). The viewer and the panels only read it.
 4. **One change format for all edits.** Each edit is a list of
    `{kind, id, key, value}`. One command class stores the before and after
-   values. Drags and sliders show a live preview and make one command at the end.
+   values. Drags, sliders and number fields show a live preview and make one command at the end.
 5. **Drag math.** The app finds the closest point between the mouse ray and the
    axis line at the start and now, and adds the difference to the offset. The
    part cannot leave its line. Rays almost parallel to the axis are ignored.
@@ -369,9 +534,9 @@ A session file has a `version` (now 2). The rules:
    drawing buffer to N × the canvas pixel size, renders, and calls `toBlob` in
    the same task. The CSS size does not change, so the screen does not flash.
    The camera aspect stays the same.
-9. **Labels on a 2D layer.** Callouts are drawn on a 2D canvas over the 3D view
-   (sharp text, any font, easy drag). A screenshot copies the 3D image to a 2D
-   canvas and draws the labels on top at the same scale.
+9. **Callouts on a 2D layer.** Callouts and the BOM table are drawn on a 2D canvas
+   over the 3D view (sharp text, any font, easy drag). A screenshot copies the 3D
+   image to a 2D canvas and draws the callouts on top at the same scale.
 10. **Heartbeat from a worker.** Browsers slow down timers in background
     windows, but not in workers. The page also sends a "bye" beacon on close,
     so a normal close stops the server in about 3 seconds.
@@ -388,9 +553,9 @@ A session file has a `version` (now 2). The rules:
 15. **GPU picking.** A click renders the parts with id colors into a 1x1 target.
     Only the hit part gets an exact ray test. The time does not grow with the
     triangle count of the other parts.
-16. **Undoable settings.** Labels style, section and traces are model settings:
-    they are in undo/redo and in the session file. Edges, supersample, theme and
-    mesh quality are view preferences, kept for the next start.
+16. **Undoable settings.** Callout style, BOM settings, section and traces are model
+    settings: they are in undo/redo and in the session file. Edges, supersample,
+    theme, nudge step and folded boxes are view preferences, kept for the next start.
 17. **Line patterns in the shader.** The fat-line shader has one dash/gap. We
     change its fragment code to a 6-step pattern (long, gap, short, gap, short,
     gap) and set the dash scale each frame to pixels per model unit, so dash
@@ -401,4 +566,4 @@ A session file has a `version` (now 2). The rules:
 19. **Orthographic zoom = pixels per unit.** The ortho frustum is the canvas
     size in CSS pixels, so camera zoom is exactly CSS pixels per model unit. A
     fixed scale sets zoom = image pixels per unit / device ratio.
-20. **View cube and triad on their own canvases**, so screenshots never include them.
+20. **View cube and axis indicator on their own canvases**, so screenshots never include them.

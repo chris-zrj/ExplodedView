@@ -21,7 +21,7 @@ export class SessionPanel {
     });
     this.input = input;
     el.append(h('fieldset', {}, h('legend', {}, 'Session'),
-      h('div', { class: 'note' }, 'Saves moves, axes, colors, opacity, groups, names, labels, section, camera and bookmarks. Parts match by tree path and name.'),
+      h('div', { class: 'note' }, 'Saves moves, axes, colors, opacity, groups, names, callouts, section, camera and bookmarks. Parts match by tree path and name.'),
       h('div', { class: 'btn-row' },
         h('button', { onclick: () => this.save() }, 'Save session…'),
         h('button', { onclick: () => input.click() }, 'Load session…'),

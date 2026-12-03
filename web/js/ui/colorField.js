@@ -33,11 +33,13 @@ function addRecent(c) {
 /**
  * @param {string} value start color
  * @param {{preview?: (hex: string) => void, commit: (hex: string) => void, cancel?: () => void, title?: string,
- *   auto?: {label?: string, color: string, active: boolean, pick: () => void},
+ *   auto?: {label?: string, text?: string, color: string, active: boolean, pick: () => void},
  *   distinct?: () => string, distinctPick?: () => void}} cb
  *   distinct: gives a color unlike the nearby parts (the "Auto distinct" choice).
  *   preview: shows a color for a moment. commit: final value. cancel: undo the preview.
- *   auto: an "Automatic" choice (for example: no part color, use the group or color mode).
+ *   auto: an "Automatic" choice, the first row (for example: no part color, use the group or the scheme).
+ *     text: the button text while it is active (default "Auto").
+ *   The distinct choice is the second row.
  * @returns {HTMLElement & {setValue(v: string): void}}
  */
 export function colorField(value, cb) {
@@ -48,7 +50,7 @@ export function colorField(value, cb) {
     sw, tx, h('span', { class: 'cf-arrow' }, '▾')));
   const show = (c, isAuto) => {
     sw.style.background = c;
-    tx.textContent = isAuto ? 'Auto' : c.toUpperCase();
+    tx.textContent = isAuto ? cb.auto?.text || 'Auto' : c.toUpperCase();
   };
   show(cur, cb.auto && cb.auto.active);
   let previewing = false;
@@ -112,7 +114,7 @@ export function colorField(value, cb) {
       a.addEventListener('click', () => {
         if (cb.distinctPick) { revert(); close(); cb.distinctPick(); } else commit(dc);
       });
-      pop.prepend(a);
+      pop.append(a);
     }
     for (const [title, colors] of SECTIONS) {
       pop.append(h('div', { class: 'cf-head' }, title));
