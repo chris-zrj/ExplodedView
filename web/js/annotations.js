@@ -3,6 +3,8 @@
 // Drag a callout to move it. Select it and drag a small square to put that anchor on another point of the part.
 
 import { fontStack } from './fonts.js';
+import { arrangeBoxes } from './callouts.js';
+import { BOM_COLS, cellText } from './bom.js';
 
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 /** @typedef {import('./partModel.js').Part} Part */
@@ -37,6 +39,7 @@ export class Annotations {
     viewer.container.appendChild(this.canvas);
     this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
     /** @type {CalloutItem[]} */ this.items = [];
+    /** BOM table box (CSS px) when shown. */ this.bomBox = /** @type {ReturnType<Annotations['bomLayout']>} */ (null);
     this.showTriad = true;
     this.measure = /** @type {CanvasRenderingContext2D} */ (document.createElement('canvas').getContext('2d'));
     viewer.addEventListener('render', () => this.draw());
@@ -66,7 +69,8 @@ export class Annotations {
     const G = model.globals.labels;
     const v = this.viewer;
     const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
-    const mid = v.project(model.center);
+    /** @type {{x0: number, y0: number, x1: number, y1: number}|null|undefined} */
+    let rect;
     for (const c of model.globals.callouts || []) {
       if (c.show === false) continue;
       const st = { ...G, ...(c.over || {}) };
@@ -104,12 +108,9 @@ export class Annotations {
       if (c.free) { cx = c.free[0] * W; cy = c.free[1] * H; }
       else if (c.off) { cx = gx + c.off[0]; cy = gy + c.off[1]; }
       else {
-        // Automatic place: away from the model center on the screen.
-        let ux = gx - mid.x, uy = gy - mid.y;
-        const l = Math.hypot(ux, uy);
-        if (l < 1) { ux = 0.7; uy = -0.7; } else { ux /= l; uy /= l; }
-        cx = gx + ux * 70 + (ux >= 0 ? w / 2 : -w / 2);
-        cy = gy + uy * 50;
+        // Automatic place: outside the screen rectangle of the model, in the direction of the anchors.
+        if (rect === undefined) rect = this._modelRect(model);
+        [cx, cy] = autoPlace(rect, gx, gy, w, h, W, H);
       }
       if (!anchors.length) { gx = cx; gy = cy; }
       const qty = c.style === 'balloon' && G.balloonQty !== false && c.targets.length > 1 ? `${c.targets.length}X` : '';
@@ -117,7 +118,93 @@ export class Annotations {
       out.push({ id: c.id, c, anchors, x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, gx, gy, dx: cx - gx, dy: cy - gy,
         lines, font, size, style: c.style, leader: c.leader, st, qty, qw });
     }
+    // Automatic boxes: find a free place around the model rectangle (user places stay fixed).
+    // If there is none (the view is tight), push them apart with the Arrange push instead.
+    const auto = out.filter((it) => !it.c.off && !it.c.free);
+    if (auto.length) {
+      const fixed = out.filter((it) => it.c.off || it.c.free).map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h }));
+      const bt = this.bomLayout();
+      if (bt) fixed.push({ x: bt.x, y: bt.y, w: bt.w, h: bt.h }); // the BOM table is in the way too
+      const r = rect || null;
+      const placed = placeAuto(r, auto.map((it) => ({ gx: it.gx, gy: it.gy, w: it.w + it.qw, h: it.h })), fixed, W, H);
+      auto.forEach((it, i) => {
+        it.x = placed.pos[i][0]; it.y = placed.pos[i][1];
+        it.cx = it.x + it.w / 2; it.cy = it.y + it.h / 2;
+        it.dx = it.cx - it.gx; it.dy = it.cy - it.gy;
+      });
+      if (placed.failed) {
+        const boxes = out.map((it) => ({ x: it.x, y: it.y, w: it.w + it.qw, h: it.h, movable: !it.c.off && !it.c.free }));
+        if (r) boxes.push({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0, movable: false });
+        const pos = arrangeBoxes(boxes, { iterations: out.length > 60 ? 10 : 50 });
+        out.forEach((it, i) => {
+          if (!boxes[i].movable) return;
+          const bw = it.w + it.qw;
+          let x = pos[i].x, y = pos[i].y;
+          if (W > bw + 8) x = Math.max(4, Math.min(W - bw - 4, x));
+          if (H > it.h + 8) y = Math.max(4, Math.min(H - it.h - 4, y));
+          it.x = x; it.y = y;
+          it.cx = it.x + it.w / 2; it.cy = it.y + it.h / 2;
+          it.dx = it.cx - it.gx; it.dy = it.cy - it.gy;
+        });
+      }
+    }
     return out;
+  }
+
+  /** Screen rectangle of the visible parts (their boxes projected). null if nothing shows. @param {AssemblyModel} model */
+  _modelRect(model) {
+    const v = this.viewer;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of model.parts) {
+      if (!p.visible) continue;
+      const mesh = v.meshes.get(p.id);
+      const bb = mesh && mesh.geometry.boundingBox;
+      if (!mesh || !bb) continue;
+      mesh.updateWorldMatrix(true, false);
+      const e = mesh.matrixWorld.elements;
+      for (let k = 0; k < 8; k++) {
+        const X = k & 1 ? bb.max.x : bb.min.x, Y = k & 2 ? bb.max.y : bb.min.y, Z = k & 4 ? bb.max.z : bb.min.z;
+        const a = v.project([e[0] * X + e[4] * Y + e[8] * Z + e[12], e[1] * X + e[5] * Y + e[9] * Z + e[13], e[2] * X + e[6] * Y + e[10] * Z + e[14]]);
+        if (a.x < x0) x0 = a.x; if (a.x > x1) x1 = a.x;
+        if (a.y < y0) y0 = a.y; if (a.y > y1) y1 = a.y;
+      }
+    }
+    return x0 <= x1 ? { x0, y0, x1, y1 } : null;
+  }
+
+  /**
+   * Layout of the BOM table (CSS pixels), or null when it is hidden.
+   * @returns {{x: number, y: number, w: number, h: number, rowH: number, colW: number[], cols: string[], title: string,
+   *   head: string[], rows: string[][], font: string, bold: string, size: number, st: any}|null}
+   */
+  bomLayout() {
+    const model = this.getModel();
+    const b = model && model.globals.bom;
+    if (!model || !b || !b.show) return null;
+    const st = model.globals.labels;
+    const size = st.size;
+    const font = `${size}px ${fontStack(st.font)}`, bold = `bold ${size}px ${fontStack(st.font)}`;
+    const cols = BOM_COLS.filter((c) => b.cols.includes(c[0]));
+    const items = model.bomItems();
+    const head = cols.map((c) => c[1]);
+    const rows = items.map((it) => cols.map((c) => cellText(it, c[0])));
+    const m = this.measure;
+    const colW = cols.map((c, i) => {
+      let w = 0;
+      m.font = bold; w = m.measureText(head[i]).width;
+      m.font = font;
+      for (const r of rows) w = Math.max(w, m.measureText(r[i]).width);
+      return Math.ceil(w) + 2 * PAD_X + 2;
+    });
+    const rowH = Math.ceil(size * 1.2) + 2 * PAD_Y;
+    let w = colW.reduce((a, c) => a + c, 0);
+    const title = b.title || '';
+    if (title) { m.font = bold; w = Math.max(w, Math.ceil(m.measureText(title).width) + 2 * PAD_X + 2); }
+    const h = rowH * (rows.length + 1 + (title ? 1 : 0));
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
+    let x = b.pos ? b.pos[0] * W : W - w - 12, y = b.pos ? b.pos[1] * H : H - h - 12;
+    if (!b.pos) { x = Math.max(4, x); y = Math.max(4, y); }
+    return { x, y, w, h, rowH, colW, cols: cols.map((c) => c[0]), title, head, rows, font, bold, size, st };
   }
 
   /** Draw on the overlay (or on a given context, for screenshots). @param {CanvasRenderingContext2D} [ctx] @param {number} [scale] */
@@ -133,13 +220,16 @@ export class Annotations {
     const c = /** @type {CanvasRenderingContext2D} */ (ctx);
     // Axis indicator: on screen only (never in screenshots).
     if (own && this.showTriad) this._drawTriad(c, /** @type {number} */ (scale));
-    if (!model) { this.items = []; return; }
+    if (!model) { this.items = []; this.bomBox = null; return; }
     const items = this.layout();
     if (own) this.items = items;
-    if (!items.length) return;
+    const bom = this.bomLayout();
+    if (own) this.bomBox = bom;
+    if (!items.length && !bom) return;
     const sel = own ? this.getCalloutSel().ids : new Set();
     c.save();
     c.setTransform(/** @type {number} */ (scale), 0, 0, /** @type {number} */ (scale), 0, 0);
+    if (bom) drawBom(c, bom);
     for (const it of items) {
       drawCallout(c, it);
       if (sel.has(it.id)) {
@@ -192,7 +282,7 @@ export class Annotations {
   /**
    * What is under the pointer: a callout box or an anchor handle of a selected callout.
    * @param {number} clientX @param {number} clientY
-   * @returns {{kind: 'label'|'anchor', item: CalloutItem, anchor?: {i: number, partId: string, ax: number, ay: number}}|null}
+   * @returns {{kind: 'label'|'anchor'|'bom', item: CalloutItem, anchor?: {i: number, partId: string, ax: number, ay: number}, box?: any}|null}
    */
   hit(clientX, clientY) {
     const r = this.viewer.renderer.domElement.getBoundingClientRect();
@@ -207,6 +297,8 @@ export class Annotations {
       const it = this.items[i];
       if (x >= it.x - 2 && x <= it.x + it.w + 2 && y >= it.y - 2 && y <= it.y + it.h + 2) return { kind: 'label', item: it };
     }
+    const bb = this.bomBox;
+    if (bb && x >= bb.x && x <= bb.x + bb.w && y >= bb.y && y <= bb.y + bb.h) return { kind: 'bom', box: bb };
     return null;
   }
 }
@@ -319,4 +411,122 @@ function drawEnd(c, kind, ax, ay, fx, fy, lw) {
     c.closePath();
     c.fill();
   }
+}
+
+/**
+ * Box center for an automatic callout: from the center of the model rectangle, through the anchor point,
+ * out until the box is clear of the rectangle (plus a gap). Then kept inside the view if it fits.
+ * @param {{x0: number, y0: number, x1: number, y1: number}|null} r @param {number} gx @param {number} gy anchor centroid
+ * @param {number} w @param {number} h box size @param {number} W @param {number} H view size
+ */
+export function autoPlace(r, gx, gy, w, h, W, H) {
+  const mx = r ? (r.x0 + r.x1) / 2 : W / 2, my = r ? (r.y0 + r.y1) / 2 : H / 2;
+  const l = Math.hypot(gx - mx, gy - my);
+  const ang = l < 1 ? -Math.PI / 4 : Math.atan2(gy - my, gx - mx);
+  return ringPoint(r, mx, my, ang, 0, w, h, W, H);
+}
+
+/**
+ * Box center on the ring around the model rectangle at angle ang (ring 0 = just clear of the rectangle,
+ * each further ring is one box height farther out).
+ */
+function ringPoint(r, mx, my, ang, ring, w, h, W, H) {
+  const GAP = 14;
+  const hw = r ? (r.x1 - r.x0) / 2 : 0, hh = r ? (r.y1 - r.y0) / 2 : 0;
+  const ux = Math.cos(ang), uy = Math.sin(ang);
+  const tx = Math.abs(ux) > 1e-6 ? (hw + w / 2 + GAP) / Math.abs(ux) : Infinity;
+  const ty = Math.abs(uy) > 1e-6 ? (hh + h / 2 + GAP) / Math.abs(uy) : Infinity;
+  const t = Math.min(tx, ty) + ring * (h + 6);
+  let cx = mx + ux * t, cy = my + uy * t;
+  if (W > w + 8) cx = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, cx));
+  if (H > h + 8) cy = Math.max(h / 2 + 4, Math.min(H - h / 2 - 4, cy));
+  return [cx, cy];
+}
+
+/**
+ * Free places for automatic callouts. For each box (taken in angle order around the model), try the ring
+ * around the model rectangle at its own angle, then at angles farther and farther to each side, then on
+ * rings farther out. The first place that is in the view and does not touch another box or the model wins.
+ * Deterministic. failed = true if some box found no free place (it gets its first guess).
+ * @param {{x0: number, y0: number, x1: number, y1: number}|null} r model rectangle
+ * @param {{gx: number, gy: number, w: number, h: number}[]} items anchor centroid and box size
+ * @param {{x: number, y: number, w: number, h: number}[]} fixed boxes that stay (user places)
+ * @param {number} W @param {number} H view size
+ * @returns {{pos: number[][], failed: boolean}} top-left corner for each item
+ */
+export function placeAuto(r, items, fixed, W, H) {
+  const mx = r ? (r.x0 + r.x1) / 2 : W / 2, my = r ? (r.y0 + r.y1) / 2 : H / 2;
+  const obst = fixed.slice();
+  if (r) obst.push({ x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 });
+  const free = (x, y, w, h) => {
+    if (W > w + 8 && (x < 3 || x + w > W - 3)) return false;
+    if (H > h + 8 && (y < 3 || y + h > H - 3)) return false;
+    for (const o of obst) if (x - 3 < o.x + o.w && o.x < x + w + 3 && y - 3 < o.y + o.h && o.y < y + h + 3) return false;
+    return true;
+  };
+  const ang = items.map((it) => (Math.hypot(it.gx - mx, it.gy - my) < 1 ? -Math.PI / 4 : Math.atan2(it.gy - my, it.gx - mx)));
+  const order = items.map((it, i) => i).sort((a, b) => ang[a] - ang[b] || a - b);
+  const steps = items.length > 80 ? 12 : 30, rings = items.length > 80 ? 2 : 4, dth = 0.12;
+  const pos = items.map(() => [0, 0]);
+  let failed = false;
+  for (const i of order) {
+    const it = items[i];
+    let best = null;
+    search: for (let ring = 0; ring < rings; ring++) {
+      for (let j = 0; j <= 2 * steps; j++) {
+        const off = (j % 2 ? 1 : -1) * Math.ceil(j / 2) * dth; // 0, +1, -1, +2, -2 ...
+        const [cx, cy] = ringPoint(r, mx, my, ang[i] + (j === 0 ? 0 : off), ring, it.w, it.h, W, H);
+        if (free(cx - it.w / 2, cy - it.h / 2, it.w, it.h)) { best = [cx - it.w / 2, cy - it.h / 2]; break search; }
+      }
+    }
+    if (!best) {
+      failed = true;
+      const [cx, cy] = ringPoint(r, mx, my, ang[i], 0, it.w, it.h, W, H);
+      best = [cx - it.w / 2, cy - it.h / 2];
+    }
+    pos[i] = best;
+    obst.push({ x: best[0], y: best[1], w: it.w, h: it.h });
+  }
+  return { pos, failed };
+}
+
+/**
+ * Draw the BOM table: grid, header row, one row per item.
+ * @param {CanvasRenderingContext2D} c @param {NonNullable<ReturnType<Annotations['bomLayout']>>} t
+ */
+function drawBom(c, t) {
+  const st = t.st;
+  const bw = Math.max(1, st.borderWidth ?? 1);
+  const { x, y, w, rowH } = t;
+  const nRows = t.rows.length + 1 + (t.title ? 1 : 0);
+  c.fillStyle = st.bg;
+  c.fillRect(x, y, w, t.h);
+  c.strokeStyle = st.border;
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let i = 1; i < nRows; i++) { c.moveTo(x, y + i * rowH + 0.5); c.lineTo(x + w, y + i * rowH + 0.5); }
+  let cx = x;
+  const top = y + (t.title ? rowH : 0);
+  for (let i = 0; i < t.colW.length - 1; i++) { cx += t.colW[i]; c.moveTo(cx + 0.5, top); c.lineTo(cx + 0.5, y + t.h); }
+  c.stroke();
+  c.lineWidth = bw;
+  c.strokeRect(x + bw / 2, y + bw / 2, w - bw, t.h - bw);
+  c.fillStyle = st.text;
+  c.textBaseline = 'middle';
+  c.textAlign = 'left';
+  let row = 0;
+  if (t.title) { c.font = t.bold; c.fillText(t.title, x + PAD_X + 1, y + rowH / 2); row = 1; }
+  const line = (/** @type {string[]} */ cells, /** @type {number} */ r, /** @type {string} */ font) => {
+    c.font = font;
+    let px = x;
+    cells.forEach((txt, i) => {
+      const centered = t.cols[i] === 'qty' || t.cols[i] === 'no';
+      c.textAlign = centered ? 'center' : 'left';
+      c.fillText(txt, centered ? px + t.colW[i] / 2 : px + PAD_X + 1, y + (r + 0.5) * rowH + t.size * 0.05);
+      px += t.colW[i];
+    });
+  };
+  line(t.head, row, t.bold);
+  t.rows.forEach((cells, i) => line(cells, row + 1 + i, t.font));
+  c.textAlign = 'left';
 }

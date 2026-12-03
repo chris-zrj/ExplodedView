@@ -325,3 +325,13 @@ table.keys td:first-child { font-weight: bold; white-space: nowrap; }
 /* play */
 #explodeNum { width: 46px; text-align: right; }
 #btnPlay { min-width: 54px; }
+
+/* --- BOM table (BomPanel) --- */
+.bom-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.bom-table th { text-align: left; font-weight: bold; font-size: 10px; padding: 1px 2px; }
+.bom-table td { padding: 1px; }
+.bom-table input[type="text"] { width: 100%; box-sizing: border-box; padding: 2px 3px; }
+.bom-table input.auto { color: var(--muted); }
+.bom-table .c-no, .bom-table .c-qty { width: 15%; }
+.bom-table .c-act { width: 38px; }
+.bom-table button.small { padding: 0 3px; min-width: 0; }
