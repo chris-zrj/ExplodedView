@@ -1,19 +1,20 @@
-// Callout labels: text boxes with leader lines to an anchor point on the part.
+// Callouts: text boxes or balloons with leader lines to anchor points on parts.
 // Drawn on a 2D canvas over the 3D view, and into screenshots.
-// Drag a label to move it. Drag its anchor dot to put the anchor on another point of the part.
+// Drag a callout to move it. Select it and drag a small square to put that anchor on another point of the part.
 
 import { fontStack } from './fonts.js';
 
 /** @typedef {import('./partModel.js').AssemblyModel} AssemblyModel */
 /** @typedef {import('./partModel.js').Part} Part */
+/** @typedef {import('./callouts.js').Callout} Callout */
 
 /**
- * One laid-out label box (CSS pixels, relative to the canvas).
- * kind 'part': the label of one part (partId, ax/ay = its anchor, dx/dy = offset).
- * kind 'note': a free note (noteId) with one leader per linked part (anchors).
- * @typedef {{kind: 'part'|'note', partId: string, noteId: string, ax: number, ay: number,
- *   anchors: {partId: string, ax: number, ay: number}[], x: number, y: number, w: number, h: number,
- *   dx: number, dy: number, lines: string[], font: string, size: number}} LabelItem
+ * One laid-out callout (CSS pixels, relative to the canvas).
+ * anchors: visible targets (i = index in callout.targets). gx, gy: centroid of the anchors.
+ * cx, cy: box center; dx, dy: box center minus centroid. st: global style with the callout's own style on top.
+ * @typedef {{id: string, c: Callout, anchors: {i: number, partId: string, ax: number, ay: number}[],
+ *   x: number, y: number, w: number, h: number, cx: number, cy: number, gx: number, gy: number, dx: number, dy: number,
+ *   lines: string[], font: string, size: number, style: string, leader: string, st: any, qty: string}} CalloutItem
  */
 
 const PAD_X = 5, PAD_Y = 3;
@@ -23,17 +24,18 @@ export class Annotations {
    * @param {import('./scene.js').Viewer} viewer
    * @param {() => AssemblyModel|null} getModel
    * @param {() => Set<string>} getSelection
+   * @param {() => {primary: string|null, ids: Set<string>}} [getCalloutSel]
    */
-  constructor(viewer, getModel, getSelection) {
+  constructor(viewer, getModel, getSelection, getCalloutSel = () => ({ primary: null, ids: new Set() })) {
     this.viewer = viewer;
     this.getModel = getModel;
     this.getSelection = getSelection;
+    this.getCalloutSel = getCalloutSel;
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'overlay-canvas';
     viewer.container.appendChild(this.canvas);
     this.ctx = /** @type {CanvasRenderingContext2D} */ (this.canvas.getContext('2d'));
-    /** @type {LabelItem[]} */ this.items = [];
-    /** Selected note (screen only). @type {string|null} */ this.noteSel = null;
+    /** @type {CalloutItem[]} */ this.items = [];
     this.showTriad = true;
     this.measure = /** @type {CanvasRenderingContext2D} */ (document.createElement('canvas').getContext('2d'));
     viewer.addEventListener('render', () => this.draw());
@@ -54,65 +56,64 @@ export class Annotations {
     return { w: this.canvas.clientWidth, h: this.canvas.clientHeight };
   }
 
-  /** Compute label boxes. @returns {LabelItem[]} */
+  /** Compute callout boxes. @returns {CalloutItem[]} */
   layout() {
     const model = this.getModel();
+    /** @type {CalloutItem[]} */
     const out = [];
-    if (!model || model.globals.labels.mode === 'off') return out;
-    const st = model.globals.labels;
+    if (!model || model.globals.labels.show === false) return out;
+    const G = model.globals.labels;
     const v = this.viewer;
+    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
     const mid = v.project(model.center);
-    for (const p of model.parts) {
-      if (!model.labelShown(p)) continue;
-      const mesh = v.meshes.get(p.id);
-      if (!mesh || /** @type {any} */ (mesh.material).opacity < 0.05) continue;
-      let aw = model.labelAnchor(p);
-      // Anchor cut away by the section: use the part center; hide only if that is cut away too.
-      if (isClippedVec(v, aw, p)) {
-        const d = model.displacement(p);
-        aw = [p.center[0] + d[0], p.center[1] + d[1], p.center[2] + d[2]];
-        if (isClippedVec(v, aw, p)) continue;
-      }
-      const a = v.project(aw);
-      if (!a.front) continue;
-      const size = p.label.size || st.size;
-      const font = `${st.bold ? 'bold ' : ''}${size}px ${quoteFont(st.font)}`;
+    for (const c of model.globals.callouts || []) {
+      if (c.show === false) continue;
+      const st = { ...G, ...(c.over || {}) };
+      /** @type {CalloutItem['anchors']} */
+      const anchors = [];
+      c.targets.forEach((t, i) => {
+        const p = model.partById.get(t.part);
+        if (!p || !p.visible) return;
+        const mesh = v.meshes.get(p.id);
+        if (!mesh || /** @type {any} */ (mesh.material).opacity < 0.05) return;
+        let aw = model.anchorWorld(p, t.anchor);
+        // Anchor cut away by the section: use the part center; hide only if that is cut away too.
+        if (isClippedVec(v, aw, p)) {
+          aw = model.anchorWorld(p, null);
+          if (isClippedVec(v, aw, p)) return;
+        }
+        const a = v.project(aw);
+        if (a.front) anchors.push({ i, partId: p.id, ax: a.x, ay: a.y });
+      });
+      if (c.targets.length && !anchors.length && !c.free) continue;
+      const size = c.size || st.size;
+      const font = `${st.bold ? 'bold ' : ''}${size}px ${fontStack(st.font)}`;
       this.measure.font = font;
-      const lines = String(p.label.text ?? p.name).split('\n');
-      const tw = Math.max(...lines.map((l) => this.measure.measureText(l).width));
-      const w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(lines.length * size * 1.2) + 2 * PAD_Y;
-      let dx = p.label.dx, dy = p.label.dy;
-      if (dx === null || dy === null) {
+      const lines = model.calloutText(c).split('\n');
+      const tw = Math.max(c.free ? 36 : 0, ...lines.map((l) => this.measure.measureText(l).width));
+      const th = lines.length * size * 1.2;
+      let w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(th) + 2 * PAD_Y;
+      if (c.style === 'balloon') w = h = 2 * Math.ceil(Math.max(size * 0.95, Math.hypot(tw / 2, th / 2) + 2));
+      let gx = NaN, gy = NaN;
+      if (anchors.length) {
+        gx = anchors.reduce((s, a) => s + a.ax, 0) / anchors.length;
+        gy = anchors.reduce((s, a) => s + a.ay, 0) / anchors.length;
+      }
+      let cx, cy;
+      if (c.free) { cx = c.free[0] * W; cy = c.free[1] * H; }
+      else if (c.off) { cx = gx + c.off[0]; cy = gy + c.off[1]; }
+      else {
         // Automatic place: away from the model center on the screen.
-        let ux = a.x - mid.x, uy = a.y - mid.y;
+        let ux = gx - mid.x, uy = gy - mid.y;
         const l = Math.hypot(ux, uy);
         if (l < 1) { ux = 0.7; uy = -0.7; } else { ux /= l; uy /= l; }
-        dx = ux * 70 + (ux >= 0 ? w / 2 : -w / 2);
-        dy = uy * 50;
+        cx = gx + ux * 70 + (ux >= 0 ? w / 2 : -w / 2);
+        cy = gy + uy * 50;
       }
-      out.push({ kind: 'part', partId: p.id, noteId: '', ax: a.x, ay: a.y, anchors: [], x: a.x + dx - w / 2, y: a.y + dy - h / 2, w, h, dx, dy, lines, font, size });
-    }
-    // Free notes: one box at its position, one leader to each linked part.
-    const W = this.canvas.clientWidth, H = this.canvas.clientHeight;
-    for (const n of model.globals.notes || []) {
-      if (n.show === false) continue;
-      const size = st.size;
-      const font = `${st.bold ? 'bold ' : ''}${size}px ${quoteFont(st.font)}`;
-      this.measure.font = font;
-      const lines = String(n.text ?? '').split('\n');
-      const tw = Math.max(36, ...lines.map((l) => this.measure.measureText(l).width));
-      const w = Math.ceil(tw) + 2 * PAD_X, h = Math.ceil(lines.length * size * 1.2) + 2 * PAD_Y;
-      const anchors = [];
-      for (const id of n.parts || []) {
-        const p = model.partById.get(id);
-        if (!p || !p.visible) continue;
-        const mesh = v.meshes.get(p.id);
-        if (!mesh || /** @type {any} */ (mesh.material).opacity < 0.05) continue;
-        const a = v.project(model.labelAnchor(p));
-        if (a.front) anchors.push({ partId: id, ax: a.x, ay: a.y });
-      }
-      const cx = n.pos[0] * W, cy = n.pos[1] * H;
-      out.push({ kind: 'note', partId: '', noteId: n.id, ax: 0, ay: 0, anchors, x: cx - w / 2, y: cy - h / 2, w, h, dx: 0, dy: 0, lines, font, size });
+      if (!anchors.length) { gx = cx; gy = cy; }
+      const qty = c.style === 'balloon' && G.balloonQty !== false && c.targets.length > 1 ? `${c.targets.length}X` : '';
+      out.push({ id: c.id, c, anchors, x: cx - w / 2, y: cy - h / 2, w, h, cx, cy, gx, gy, dx: cx - gx, dy: cy - gy,
+        lines, font, size, style: c.style, leader: c.leader, st, qty });
     }
     return out;
   }
@@ -134,73 +135,23 @@ export class Annotations {
     const items = this.layout();
     if (own) this.items = items;
     if (!items.length) return;
-    const st = model.globals.labels;
-    const sel = own ? this.getSelection() : new Set();
+    const sel = own ? this.getCalloutSel().ids : new Set();
     c.save();
     c.setTransform(/** @type {number} */ (scale), 0, 0, /** @type {number} */ (scale), 0, 0);
     for (const it of items) {
-      const lw = Math.max(0.5, st.leaderWidth);
-      // Leaders: from each anchor to the nearest point of the box (or the underline end).
-      const leaders = it.kind === 'part' ? [it] : it.anchors;
-      for (const L of leaders) {
-        let lx, ly;
-        if (st.box === 'underline') {
-          ly = it.y + it.h;
-          lx = L.ax < it.x + it.w / 2 ? it.x : it.x + it.w;
-        } else {
-          lx = Math.max(it.x, Math.min(L.ax, it.x + it.w));
-          ly = Math.max(it.y, Math.min(L.ay, it.y + it.h));
-        }
-        c.strokeStyle = st.leader;
-        c.fillStyle = st.leader;
-        c.lineWidth = lw;
-        c.lineCap = 'round';
-        const inside = L.ax >= it.x && L.ax <= it.x + it.w && L.ay >= it.y && L.ay <= it.y + it.h;
-        if (!inside) {
-          c.beginPath();
-          c.moveTo(lx, ly);
-          c.lineTo(L.ax, L.ay);
-          c.stroke();
-          drawEnd(c, st.end, L.ax, L.ay, lx, ly, lw);
-        }
-      }
-      // Box
-      if (st.box === 'box') {
-        if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
-        const bw = st.borderWidth ?? 1;
-        if (bw > 0) {
-          c.strokeStyle = st.border;
-          c.lineWidth = bw;
-          const o = bw % 2 ? 0.5 : 0;
-          c.strokeRect(Math.round(it.x) + o, Math.round(it.y) + o, Math.round(it.w), Math.round(it.h));
-        }
-      } else if (st.box === 'underline') {
-        if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
-        c.strokeStyle = st.leader;
-        c.lineWidth = lw;
-        c.beginPath(); c.moveTo(it.x, it.y + it.h); c.lineTo(it.x + it.w, it.y + it.h); c.stroke();
-      } else if (st.bgOn) {
-        c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h);
-      }
-      // Text
-      c.font = it.font;
-      c.fillStyle = st.text;
-      c.textBaseline = 'top';
-      it.lines.forEach((l, i) => c.fillText(l, it.x + PAD_X, it.y + PAD_Y + i * it.size * 1.2 + it.size * 0.05));
-      // Selected: dotted focus rectangle (screen only).
-      const selected = it.kind === 'part' ? sel.has(it.partId) : own && this.noteSel === it.noteId;
-      if (selected) {
+      drawCallout(c, it);
+      if (sel.has(it.id)) {
+        // Selected: dotted focus rectangle and a square handle at each anchor (screen only).
         c.setLineDash([2, 2]);
         c.strokeStyle = '#000';
         c.lineWidth = 1;
         c.strokeRect(Math.round(it.x) - 1.5, Math.round(it.y) - 1.5, Math.round(it.w) + 4, Math.round(it.h) + 4);
         c.setLineDash([]);
-      }
-      if (selected && it.kind === 'part') {
-        c.fillStyle = '#ffffff';
-        c.strokeStyle = '#000';
-        c.fillRect(it.ax - 3, it.ay - 3, 6, 6);
-        c.strokeRect(it.ax - 3.5, it.ay - 3.5, 7, 7);
+        for (const a of it.anchors) {
+          c.fillStyle = '#ffffff';
+          c.fillRect(a.ax - 3, a.ay - 3, 6, 6);
+          c.strokeRect(a.ax - 3.5, a.ay - 3.5, 7, 7);
+        }
       }
     }
     c.restore();
@@ -237,17 +188,18 @@ export class Annotations {
   }
 
   /**
-   * What is under the pointer: a label box or an anchor handle.
+   * What is under the pointer: a callout box or an anchor handle of a selected callout.
    * @param {number} clientX @param {number} clientY
-   * @returns {{kind: 'label'|'anchor', item: LabelItem}|null}
+   * @returns {{kind: 'label'|'anchor', item: CalloutItem, anchor?: {i: number, partId: string, ax: number, ay: number}}|null}
    */
   hit(clientX, clientY) {
     const r = this.viewer.renderer.domElement.getBoundingClientRect();
     const x = clientX - r.left, y = clientY - r.top;
-    const sel = this.getSelection();
+    const sel = this.getCalloutSel().ids;
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
-      if (it.kind === 'part' && sel.has(it.partId) && Math.abs(x - it.ax) <= 6 && Math.abs(y - it.ay) <= 6) return { kind: 'anchor', item: it };
+      if (!sel.has(it.id)) continue;
+      for (const a of it.anchors) if (Math.abs(x - a.ax) <= 6 && Math.abs(y - a.ay) <= 6) return { kind: 'anchor', item: it, anchor: a };
     }
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
@@ -257,15 +209,96 @@ export class Annotations {
   }
 }
 
+/**
+ * Draw one callout: leaders, box (or balloon), text.
+ * @param {CanvasRenderingContext2D} c @param {CalloutItem} it
+ */
+function drawCallout(c, it) {
+  const st = it.st;
+  const lw = Math.max(0.5, st.leaderWidth);
+  const balloon = it.style === 'balloon';
+  const r = it.w / 2;
+  /** Leader start on the box for a target point. @param {number} tx @param {number} ty */
+  const attach = (tx, ty) => {
+    if (balloon) {
+      const l = Math.hypot(tx - it.cx, ty - it.cy) || 1;
+      return [it.cx + ((tx - it.cx) / l) * r, it.cy + ((ty - it.cy) / l) * r];
+    }
+    if (it.style === 'underline') return [tx < it.cx ? it.x : it.x + it.w, it.y + it.h];
+    return [Math.max(it.x, Math.min(tx, it.x + it.w)), Math.max(it.y, Math.min(ty, it.y + it.h))];
+  };
+  /** @param {number} tx @param {number} ty */
+  const inside = (tx, ty) => (balloon ? Math.hypot(tx - it.cx, ty - it.cy) <= r
+    : tx >= it.x && tx <= it.x + it.w && ty >= it.y && ty <= it.y + it.h);
+  /** @param {number} x0 @param {number} y0 @param {number} x1 @param {number} y1 */
+  const line = (x0, y0, x1, y1) => { c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); };
+  c.strokeStyle = st.leader;
+  c.fillStyle = st.leader;
+  c.lineWidth = lw;
+  c.lineCap = 'round';
+  if (it.leader === 'branch' && it.anchors.length >= 2) {
+    // One trunk from the box to a junction (anchor centroid moved 40 % toward the box), then a branch to each anchor.
+    const jx = it.gx + 0.4 * (it.cx - it.gx), jy = it.gy + 0.4 * (it.cy - it.gy);
+    if (!inside(jx, jy)) { const [lx, ly] = attach(jx, jy); line(lx, ly, jx, jy); }
+    for (const L of it.anchors) {
+      line(jx, jy, L.ax, L.ay);
+      drawEnd(c, st.end, L.ax, L.ay, jx, jy, lw);
+    }
+  } else {
+    for (const L of it.anchors) {
+      if (inside(L.ax, L.ay)) continue;
+      const [lx, ly] = attach(L.ax, L.ay);
+      line(lx, ly, L.ax, L.ay);
+      drawEnd(c, st.end, L.ax, L.ay, lx, ly, lw);
+    }
+  }
+  // Box
+  const bw = st.borderWidth ?? 1;
+  if (balloon) {
+    c.beginPath();
+    c.arc(it.cx, it.cy, r, 0, Math.PI * 2);
+    if (st.bgOn) { c.fillStyle = st.bg; c.fill(); }
+    if (bw > 0) { c.strokeStyle = st.border; c.lineWidth = bw; c.stroke(); }
+  } else if (it.style === 'box') {
+    if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
+    if (bw > 0) {
+      c.strokeStyle = st.border;
+      c.lineWidth = bw;
+      const o = bw % 2 ? 0.5 : 0;
+      c.strokeRect(Math.round(it.x) + o, Math.round(it.y) + o, Math.round(it.w), Math.round(it.h));
+    }
+  } else if (it.style === 'underline') {
+    if (st.bgOn) { c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h); }
+    c.strokeStyle = st.leader;
+    c.lineWidth = lw;
+    line(it.x, it.y + it.h, it.x + it.w, it.y + it.h);
+  } else if (st.bgOn) {
+    c.fillStyle = st.bg; c.fillRect(it.x, it.y, it.w, it.h);
+  }
+  // Text
+  c.font = it.font;
+  c.fillStyle = st.text;
+  const lh = it.size * 1.2;
+  if (balloon) {
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    const y0 = it.cy - ((it.lines.length - 1) * lh) / 2;
+    it.lines.forEach((l, i) => c.fillText(l, it.cx, y0 + i * lh + it.size * 0.05));
+    if (it.qty) {
+      c.textAlign = 'left';
+      c.fillText(it.qty, it.x + it.w + 4, it.cy);
+    }
+    c.textAlign = 'left';
+  } else {
+    c.textBaseline = 'top';
+    it.lines.forEach((l, i) => c.fillText(l, it.x + PAD_X, it.y + PAD_Y + i * lh + it.size * 0.05));
+  }
+}
+
 /** Anchor test with a real vector. */
 function isClippedVec(v, w, p) {
   const V = v.camera.position.constructor;
   return v.isClipped(new V(w[0], w[1], w[2]), p);
-}
-
-/** @param {string} f */
-function quoteFont(f) {
-  return fontStack(f);
 }
 
 /** Leader end at the anchor. */
