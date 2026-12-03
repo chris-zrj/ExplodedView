@@ -1,6 +1,7 @@
 // Explode tab: explode value (the same as the toolbar), Play, auto gap, the sequence table and video recording.
 import { h, field } from './dom.js';
 import { numField, liveNum } from './numField.js';
+import { storedStep } from '../partModel.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -61,19 +62,28 @@ export class ExplodePanel {
       })) }, 'All auto')));
     el.append(fsE);
 
+    // ---- Video (made by the Output panel code), then the sequence
+    el.append(app.capture.videoEl);
+
     // ---- Sequence: the units that have their own explode settings, in step order
     const all = new Set(m.parts.map((p) => m.unitOf(p)));
     const own = [...all].filter((u) => u.explodeDir !== 'auto' || u.explodeDist != null || (u.explodeStep || 0) > 0 || Math.abs(u.offset) > 1e-9);
     const nameOf = (/** @type {any} */ u) => u.name;
     own.sort((a, b) => (a.explodeStep || 0) - (b.explodeStep || 0) || nameOf(a).localeCompare(nameOf(b)));
-    const fsS = h('fieldset', {}, h('legend', {}, `Sequence (${own.length})`));
+    const idsOf = (/** @type {any} */ u) => ('center' in u ? [u.id] : m.membersOf(u.id).map((p) => p.id));
+    // With a selection, only the rows of the selected parts and groups show.
+    const filtered = app.selection.ids.size > 0;
+    const shown = filtered ? own.filter((u) => idsOf(u).some((id) => app.selection.has(id))) : own;
+    const fsS = h('fieldset', { 'data-role': 'sequence' }, h('legend', {}, filtered ? `Sequence (${shown.length} of ${own.length})` : `Sequence (${own.length})`));
     fsS.append(h('div', { class: 'note' }, 'Parts and groups that you moved or set up, in step order. Click a row to select it. Step 1 moves first.'));
+    if (filtered) fsS.append(h('div', { class: 'note', 'data-role': 'seq-filter' }, 'Only the selected parts and groups show. Clear the selection to see all rows.'));
     const list = h('div', { class: 'seq-list', role: 'table' });
-    for (const u of own) {
+    for (const u of shown) {
       const part = 'center' in u;
       const ref = /** @type {{kind: 'part'|'group', id: string}} */ ({ kind: part ? 'part' : 'group', id: u.id });
-      const ids = part ? [u.id] : m.membersOf(u.id).map((p) => p.id);
-      const step = liveNum(app, 'Explode step', (v) => [{ ...ref, key: 'explodeStep', value: Math.max(0, Math.round(v ?? 1) - 1) }],
+      const ids = idsOf(u);
+      // The step is shown from 1 and stored from 0. A typed 0 (or less) is step 1.
+      const step = liveNum(app, 'Explode step', (v) => [{ ...ref, key: 'explodeStep', value: storedStep(v) }],
         { kind: 'int', value: (u.explodeStep || 0) + 1, min: 1, max: 100, title: 'Step: 1 moves first' });
       const mode = /** @type {HTMLSelectElement} */ (h('select', { title: 'Where the part goes when you explode', 'data-role': 'seq-mode' },
         ...MODES.map(([v, t]) => h('option', { value: v, selected: u.explodeDir === v }, t))));
@@ -89,11 +99,8 @@ export class ExplodePanel {
       });
       list.append(row);
     }
-    if (!own.length) list.append(h('div', { class: 'note' }, 'No parts set up yet. Drag a part, or set its mode or step in the Part tab.'));
+    if (!shown.length) list.append(h('div', { class: 'note' }, filtered ? 'The selected parts have no own settings yet.' : 'No parts set up yet. Drag a part, or set its mode or step in the Part tab.'));
     fsS.append(list);
     el.append(fsS);
-
-    // ---- Video (made by the Output panel code)
-    el.append(app.capture.videoEl);
   }
 }

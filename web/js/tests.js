@@ -5,7 +5,7 @@ import {
 } from './geomMath.js';
 import { dragOffset, axisFromTwoPoints } from './axisDrag.js';
 import { CommandStack, SetPropsCommand, CompositeCommand } from './commands.js';
-import { buildModel } from './partModel.js';
+import { buildModel, storedStep } from './partModel.js';
 import { serializeSession, sessionToChanges } from './session.js';
 import { shotFileName } from './screenshot.js';
 import { encodeGif, frameDelays, quantize } from './gif.js';
@@ -1101,6 +1101,13 @@ test('GIF transparent pixel decodes with alpha 0', async () => {
 });
 
 await Promise.all(pending);
+
+
+test('storedStep: shown step 0, negative, empty and NaN make stored step 0 (step 1)', () => {
+  assert(storedStep(1) === 0 && storedStep(2) === 1 && storedStep(100) === 99, 'normal');
+  for (const v of [0, -1, -7, 0.4, null, undefined, NaN]) assert(storedStep(/** @type {any} */ (v)) === 0, 'v=' + v);
+  assert(storedStep(2.6) === 2, 'rounds');
+});
 
 // ---- report --------------------------------------------------------------------------------
 const out = document.getElementById('out');

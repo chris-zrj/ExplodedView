@@ -288,6 +288,9 @@ function sameIndex(a, b) {
   return true;
 }
 
+/** Stored explode step (from 0) for a shown step (from 1). 0, negative and empty make step 1 (stored 0). @param {number|null|undefined} v */
+export const storedStep = (v) => Math.max(0, Math.round(Number.isFinite(v) ? /** @type {number} */ (v) : 1) - 1);
+
 export class AssemblyModel extends EventTarget {
   constructor() {
     super();

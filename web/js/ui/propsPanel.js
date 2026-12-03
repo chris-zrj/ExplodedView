@@ -1,6 +1,6 @@
 // Part tab: properties of the selected part(s). Edits go through app.change / app.liveEdit (commands).
 import { h, field, fmt, common, mixedSelect, MIXED } from './dom.js';
-import { HATCH_TYPES } from '../partModel.js';
+import { HATCH_TYPES, storedStep } from '../partModel.js';
 import { calloutBox, partCallouts } from './calloutPanel.js';
 import { distinctColors } from '../colors.js';
 import { liveNum, nudgeInModelUnits } from './numField.js';
@@ -119,7 +119,7 @@ export class PropsPanel {
     // Shown from 1; stored from 0.
     const stepC = common(units.map((x) => x.explodeStep || 0));
     const baseS = new Map(units.map((x) => [x.id, x.explodeStep || 0]));
-    const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.max(0, Math.round(v ?? 1) - 1) })),
+    const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: storedStep(v) })),
       { kind: 'int', value: stepC === MIXED ? null : stepC + 1, mixed: stepC === MIXED, min: 1, max: 100, title: 'Order: step 1 moves first, then step 2, ...' },
       (d) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.min(99, Math.max(0, baseS.get(x.id) + Math.round(d))) })));
     fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()}`)));

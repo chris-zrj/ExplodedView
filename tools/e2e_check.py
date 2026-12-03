@@ -830,7 +830,7 @@ async def main():
         await pg.fill("#explodePanel [data-role=speed] input", "3")
         await pg.keyboard.press("Enter")
         await pg.wait_for_timeout(100)
-        await pg.evaluate("app.change('e0', [{kind: 'global', id: '', key: 'explode', value: 0}])")
+        await pg.evaluate("app.change('e0', [{kind: 'global', id: '', key: 'explode', value: 0}]); app.selection.clear()")
         await pg.wait_for_timeout(150)
         seq = await pg.evaluate("""() => { const m = app.model;
             const units = new Set(m.parts.map(p => m.unitOf(p)));
@@ -845,12 +845,43 @@ async def main():
         await pg.wait_for_timeout(150)
         sel = await pg.evaluate("[...app.selection.ids]")
         check("Explode tab: click a sequence row selects its unit (row highlighted)", sel == [first_id] and await pg.evaluate("document.querySelectorAll('#explodePanel .seq-row.selected').length") == 1, [sel, first_id, seq["got"]])
+        await pg.evaluate("app.selection.clear()")
+        await pg.wait_for_timeout(150)
         n0 = await pg.evaluate("app.stack.undoList.length")
         await pg.locator("#explodePanel .seq-row").nth(0).locator(".nf-btn").nth(1).click()
         await pg.wait_for_timeout(150)
         st2 = await pg.evaluate(f"[app.model.unitOf(app.model.partById.get('{seq['got'][0]}')).explodeStep, app.stack.undoList.length - {n0}]")
         check("Explode tab: step [+] in a row sets the step (stored from 0) in one undo step", st2 == [1, 1], st2)
         await pg.evaluate("app.stack.undo()")
+        # step 0 typed in a row: clamps to step 1 (stored 0), nothing breaks
+        r1 = seq["got"][-1]
+        row_in = pg.locator(f"#explodePanel .seq-row[data-unit='{r1}'] .numfield input").first
+        await row_in.fill("0")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(150)
+        z = await pg.evaluate(f"""() => {{ const u = app.model.unitOf(app.model.partById.get('{r1}')); const e = app.model.globals.explode;
+            const t = app.model.explodeT(u); return [u.explodeStep, e, isFinite(t) && t >= 0, app.model.explodeSteps(),
+              document.querySelectorAll('#explodePanel .seq-row').length]; }}""")
+        check("Explode tab: typing step 0 in a row stores step 0 (shown 1), no negative value, explode stays finite",
+              z[0] == 0 and z[2] and z[3] >= 1, z)
+        await pg.evaluate("app.stack.undo()")
+        await pg.wait_for_timeout(150)
+        # no inner scroll box; Video box above Sequence; selection filters the rows
+        lay = await pg.evaluate("""() => { const l = document.querySelector('#explodePanel .seq-list'), cs = getComputedStyle(l);
+            const fs = [...document.querySelectorAll('#explodePanel fieldset')].map(f => f.querySelector('legend').textContent.split(' (')[0]);
+            return {ov: cs.overflowY, mh: cs.maxHeight, fs, all: l.children.length, rows: l.querySelectorAll('.seq-row').length}; }""")
+        check("Explode tab: Sequence has no inner scroll box and comes after the Video box",
+              lay["ov"] in ("visible", "clip") and lay["mh"] == "none" and lay["fs"].index("Sequence") > lay["fs"].index("Video"), lay)
+        await pg.evaluate(f"app.selection.set(['{r1}'], '{r1}')")
+        await pg.wait_for_timeout(200)
+        flt = await pg.evaluate("""() => ({rows: document.querySelectorAll('#explodePanel .seq-row').length, note: !!document.querySelector('#explodePanel [data-role=seq-filter]'),
+            legend: document.querySelector('#explodePanel [data-role=sequence] legend').textContent})""")
+        check("Explode tab: with a selection only the rows of the selected units show (with a note)",
+              flt["rows"] == 1 and flt["note"] and "1 of %d" % lay["rows"] in flt["legend"], [flt, lay["rows"]])
+        await pg.evaluate("app.selection.clear()")
+        await pg.wait_for_timeout(200)
+        check("Explode tab: clearing the selection shows all rows again",
+              await pg.evaluate("document.querySelectorAll('#explodePanel .seq-row').length") == lay["rows"])
         check("Explode tab: Video box with the record button is here, not in the Output tab",
               await pg.is_visible("#explodePanel button:has-text('Record WebM')") and await pg.locator("#capture button:has-text('Record WebM')").count() == 0)
 
@@ -868,6 +899,17 @@ async def main():
         await pg.evaluate("document.activeElement.blur()")
         check("focus and leave a rounded field changes nothing (no undo step, full precision kept)",
               await pg.evaluate(f"[app.model.partById.get('{ids9[6]}').explodeDist, app.stack.undoList.length]") == [-78.0037, nu0])
+        # step 0 typed in the Part tab: clamps to step 1 (stored 0)
+        await pg.evaluate(f"app.selection.set(['{ids9[5]}'], '{ids9[5]}')")
+        await pg.wait_for_timeout(200)
+        s5 = await pg.evaluate(f"app.model.partById.get('{ids9[5]}').explodeStep")
+        await pg.fill("#props .field:has(label:text-is('Step')) input[type=text]", "0")
+        await pg.keyboard.press("Enter")
+        await pg.wait_for_timeout(150)
+        s5b = await pg.evaluate(f"""() => [app.model.partById.get('{ids9[5]}').explodeStep,
+            [...document.querySelectorAll('#props .field')].find(f => f.querySelector('label').textContent === 'Step').querySelector('input[type=text]').value]""")
+        check("Part tab: typing step 0 stores step 0 (shown 1), not -1", s5 == 2 and s5b == [0, "1"], [s5, s5b])
+        await pg.evaluate("app.stack.undo()")
         await pg.evaluate(f"app.selection.set(['{ids9[8]}', '{ids9[0]}'], '{ids9[0]}')")
         await pg.wait_for_timeout(200)
         mv = await pg.evaluate("[document.querySelector('#props [data-role=offset] input').value, document.querySelector('#props [data-role=offset] input').placeholder]")

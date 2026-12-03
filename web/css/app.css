@@ -347,7 +347,7 @@ legend:focus-visible { outline: 1px dotted var(--focus); }
 .field.wide input[type="range"] { width: 100%; }
 
 /* --- Explode tab: sequence table --- */
-.seq-list { max-height: 260px; overflow-y: auto; overflow-x: hidden; background: var(--window); color: var(--wtext); }
+.seq-list { background: var(--window); color: var(--wtext); }
 .seq-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px 4px; align-items: center; padding: 3px 4px; border-bottom: 1px solid var(--line, var(--shadow)); }
 .seq-row .name { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
 .seq-row > .numfield:nth-of-type(1) { grid-column: 2; justify-self: end; }
