@@ -8,6 +8,7 @@ import { CommandStack, SetPropsCommand, CompositeCommand } from './commands.js';
 import { buildModel } from './partModel.js';
 import { serializeSession, sessionToChanges } from './session.js';
 import { shotFileName } from './screenshot.js';
+import { encodeGif, frameDelays, quantize } from './gif.js';
 import { featureEdges } from './edges.js';
 import { parseHex } from './ui/colorField.js';
 import { LINE_TYPES } from './partModel.js';
@@ -22,8 +23,12 @@ import { PlayRun, playPhase0, playValue } from './play.js';
 import { newCallout, snapBox, alignBoxes, distributeBoxes, arrangeBoxes, boxesOverlap } from './callouts.js';
 
 const results = [];
+const pending = [];
 function test(name, fn) {
-  try { fn(); results.push({ name, ok: true }); } catch (e) { results.push({ name, ok: false, msg: e.message }); }
+  const r = { name, ok: true };
+  results.push(r);
+  const fail = (e) => { r.ok = false; r.msg = e.message; };
+  try { const p = fn(); if (p && p.then) pending.push(p.catch(fail)); } catch (e) { fail(e); }
 }
 function assert(c, msg = 'assert failed') { if (!c) throw new Error(msg); }
 function near(a, b, eps = 1e-6, msg = '') { if (!(Math.abs(a - b) <= eps)) throw new Error(`${msg} expected ${b}, got ${a}`); }
@@ -1047,6 +1052,55 @@ test('screenshot file name format', () => {
   const n = shotFileName('my part.step', new Date(2026, 0, 2, 3, 4, 5));
   assert(n === 'my_part_20260102-030405.png', n);
 });
+
+
+// ---- GIF encoder -----------------------------------------------------------------------------
+/** 4x4 RGBA frame of one color; pixel (0,0) can be transparent. */
+function solid(r, g, b, clear0) {
+  const d = new Uint8ClampedArray(64);
+  for (let i = 0; i < 16; i++) d.set([r, g, b, 255], i * 4);
+  if (clear0) d[3] = 0;
+  return d;
+}
+test('GIF delays: rounding is accumulated, the sum is exact', () => {
+  for (const [n, fps] of [[40, 15], [7, 30], [61, 25], [10, 20]]) {
+    const d = frameDelays(n, fps);
+    const sum = d.reduce((a, b) => a + b, 0);
+    assert(sum === Math.round(n * 100 / fps), `${n}@${fps}: ${sum}`);
+    assert(d.every((x) => x >= 3), 'delay too short');
+  }
+});
+test('GIF palette: few colors stay exact', () => {
+  const q = quantize([solid(200, 30, 90), solid(10, 220, 40)], 256);
+  assert(q.palette.length === 6, 'palette size ' + q.palette.length);
+});
+test('GIF header, size and loop extension', async () => {
+  const bytes = await encodeGif({ width: 4, height: 4, frames: [solid(255, 0, 0), solid(0, 0, 255)], fps: 10 });
+  assert(String.fromCharCode(...bytes.slice(0, 6)) === 'GIF89a', 'header');
+  assert(bytes[6] === 4 && bytes[8] === 4, 'logical size');
+  assert(new TextDecoder('latin1').decode(bytes).includes('NETSCAPE2.0'), 'loop extension');
+  assert(bytes[bytes.length - 1] === 0x3b, 'trailer');
+});
+test('GIF decodes in the browser with the right size and colors', async () => {
+  const bytes = await encodeGif({ width: 4, height: 4, frames: [solid(200, 30, 90), solid(10, 220, 40)], fps: 10 });
+  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/gif' }));
+  assert(bmp.width === 4 && bmp.height === 4, `size ${bmp.width}x${bmp.height}`);
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+  const p = x.getImageData(2, 2, 1, 1).data;
+  assert(Math.abs(p[0] - 200) < 3 && Math.abs(p[1] - 30) < 3 && Math.abs(p[2] - 90) < 3 && p[3] === 255, [...p].join(','));
+});
+test('GIF transparent pixel decodes with alpha 0', async () => {
+  const bytes = await encodeGif({ width: 4, height: 4, frames: [solid(200, 30, 90, true), solid(10, 220, 40)], fps: 10, transparent: true });
+  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/gif' }));
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+  assert(x.getImageData(0, 0, 1, 1).data[3] === 0, 'corner alpha');
+  const p = x.getImageData(3, 3, 1, 1).data;
+  assert(p[3] === 255 && Math.abs(p[0] - 200) < 3, [...p].join(','));
+});
+
+await Promise.all(pending);
 
 // ---- report --------------------------------------------------------------------------------
 const out = document.getElementById('out');

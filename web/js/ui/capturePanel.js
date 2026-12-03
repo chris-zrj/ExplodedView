@@ -1,10 +1,14 @@
 // Screenshot options, the thumbnail strip, ZIP download and WebM recording.
 import { h, field, $ } from './dom.js';
 import { colorField } from './colorField.js';
-import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordWebM } from '../screenshot.js';
+import { numField } from './numField.js';
+import { captureCanvas, downloadBlob, copyPng, zipShots, shotFileName, recordVideo } from '../screenshot.js';
 
 /** @typedef {import('../main.js').App} App */
 /** @typedef {import('../screenshot.js').Shot} Shot */
+
+const WEBM_FPS = [10, 15, 20, 25, 30, 60, 120];
+const GIF_FPS = [10, 15, 20, 25, 30, 50];
 
 export class CapturePanel {
   /** @param {HTMLElement} el @param {App} app */
@@ -33,16 +37,40 @@ export class CapturePanel {
       h('button', { onclick: () => this.capture('copy') }, 'Copy')));
     el.append(fs);
     // Video
-    this.secs = /** @type {HTMLSelectElement} */ (h('select', {}, ...[4, 6, 10].map((s) => h('option', { value: s }, s + ' s'))));
-    this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record explode (WebM)'));
+    /** Seconds for one motion (explode or assemble). "Explode, then assemble" makes a video 2 times as long. */
+    this.motionSecs = 3;
+    this.secs = numField({ kind: 'ratio', unit: 's', step: 0.5, digits: 2, min: 0.1, max: 120, value: this.motionSecs,
+      title: 'Seconds for one motion. Explode, then assemble = 2 motions.', onCommit: (v) => { this.motionSecs = v ?? 3; this.showLength(); } });
+    this.secs.dataset.role = 'video-secs';
+    this.lenNote = h('div', { class: 'note' });
+    this.recBtn = /** @type {HTMLButtonElement} */ (h('button', { onclick: () => this.record() }, 'Record WebM'));
     const fv = h('fieldset', {}, h('legend', {}, 'Video'));
     this.vmode = /** @type {HTMLSelectElement} */ (h('select', {}, h('option', { value: 'both' }, 'Explode, then assemble'), h('option', { value: 'out' }, 'Explode only'), h('option', { value: 'in' }, 'Assemble only')));
+    this.vmode.addEventListener('change', () => this.showLength());
     fv.append(field('Motion', this.vmode));
-    fv.append(field('Length', this.secs));
+    fv.append(field('Time', this.secs));
+    const sel = (opts, def) => /** @type {HTMLSelectElement} */ (h('select', {}, ...opts.map(([v, t]) => h('option', { value: v, selected: v === def }, t))));
+    this.vformat = sel([['webm', 'WebM'], ['gif', 'GIF']], 'webm');
+    this.vfps = sel(WEBM_FPS.map((f) => [String(f), String(f)]), '30');
+    this.vscale = sel([['0.5', '0.5x'], ['1', '1x']], '1');
+    this.vtransparent = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox' }));
+    this.fpsNote = h('div', { class: 'note' });
+    this.loadVideoPrefs();
+    this.vformat.addEventListener('change', () => this.formatChanged());
+    for (const el of [this.vfps, this.vscale, this.vtransparent]) el.addEventListener('change', () => this.saveVideoPrefs());
+    fv.append(field('Format', this.vformat));
+    fv.append(field('FPS', this.vfps));
+    fv.append(this.fpsNote);
+    fv.append(field('Scale', this.vscale));
+    fv.append(field('Transparent', h('label', { class: 'inline' }, this.vtransparent, 'No background')));
+    this.formatChanged(true);
+    fv.append(this.lenNote);
     fv.append(h('div', { class: 'btn-row' }, this.recBtn));
-    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Explode tab).'));
+    fv.append(h('div', { class: 'note' }, 'The video uses the explode distances and steps (Explode tab). It uses the overlay options of the Screenshot box. Scale 1x is the size of the 3D view.'));
+    fv.append(h('div', { class: 'note' }, 'GIF has 256 colors and on/off transparency, so edges on a transparent background are hard. Transparent WebM plays in Chrome, Edge and Firefox. Many players and editors show black.'));
     /** The Video box. The Explode tab shows it. */
     this.videoEl = fv;
+    this.showLength();
 
     $('btnZip').addEventListener('click', () => this.downloadZip());
     $('btnClearShots').addEventListener('click', () => { this.shots.forEach((s) => URL.revokeObjectURL(s.url)); this.shots = []; this.renderStrip(); });
@@ -99,7 +127,48 @@ export class CapturePanel {
     }
   }
 
-  /** Record explode (0 -> max) then assemble (max -> 0). */
+  /** Video length in seconds: one motion, or two for "Explode, then assemble". */
+  videoSeconds() { return this.motionSecs * (this.vmode.value === 'both' ? 2 : 1); }
+
+  showLength() { this.lenNote.textContent = `Time is for one motion. Video length: ${+this.videoSeconds().toFixed(2)} s.`; }
+
+  loadVideoPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem('ev.video') || '{}');
+      if (p.format === 'gif' || p.format === 'webm') this.vformat.value = p.format;
+      this.fillFps();
+      if ([...this.vfps.options].some((o) => o.value === String(p.fps))) this.vfps.value = String(p.fps);
+      if (p.scale === 0.5 || p.scale === 1) this.vscale.value = String(p.scale);
+      this.vtransparent.checked = !!p.transparent;
+    } catch { /* no storage: keep defaults */ }
+  }
+
+  saveVideoPrefs() {
+    try {
+      localStorage.setItem('ev.video', JSON.stringify({ format: this.vformat.value, fps: Number(this.vfps.value),
+        scale: Number(this.vscale.value), transparent: this.vtransparent.checked }));
+    } catch { /* ignore */ }
+  }
+
+  /** Fill the FPS list for the format. GIF has 50 fps as maximum. */
+  fillFps() {
+    const list = this.vformat.value === 'gif' ? GIF_FPS : WEBM_FPS;
+    const cur = this.vfps.value;
+    this.vfps.replaceChildren(...list.map((f) => h('option', { value: String(f) }, String(f))));
+    this.vfps.value = list.includes(Number(cur)) ? cur : (Number(cur) > 50 ? '50' : '30');
+  }
+
+  /** @param {boolean} [init] */
+  formatChanged(init) {
+    const gif = this.vformat.value === 'gif';
+    const was = Number(this.vfps.value);
+    this.fillFps();
+    this.fpsNote.textContent = gif && was > 50 ? 'GIF: 50 fps max.' : '';
+    this.recBtn.textContent = gif ? 'Record GIF' : 'Record WebM';
+    if (!init) this.saveVideoPrefs();
+  }
+
+  /** Record a video: frame by frame, so the result does not depend on the speed of the computer. */
   async record() {
     const app = this.app;
     if (!app.model) return;
@@ -107,28 +176,33 @@ export class CapturePanel {
     const model = app.model;
     const start = model.globals.explode;
     const peak = start > 0.05 ? start : 1;
+    const format = /** @type {'webm'|'gif'} */ (this.vformat.value);
+    const fps = Number(this.vfps.value);
+    const ease = (x) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
+    const mode = this.vmode.value;
     this.recBtn.disabled = true;
     app.status('Recording…');
     try {
-      const blob = await recordWebM(app.viewer.renderer.domElement, (t) => {
-        // 0..0.1 hold, 0.1..0.5 explode, 0.5..0.6 hold, 0.6..1 assemble
-        const ease = (x) => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, x)));
-        const mode = this.vmode.value;
-        // both: hold, explode, hold, assemble. out / in: hold, move, hold.
-        const e = mode === 'out' ? ease((t - 0.08) / 0.8) : mode === 'in' ? 1 - ease((t - 0.08) / 0.8)
-          : t < 0.5 ? ease((t - 0.1) / 0.4) : 1 - ease((t - 0.6) / 0.4);
-        model.globals.explode = peak * e;
-        app.viewer.updateAll();
-      }, Number(this.secs.value), (on) => { app.viewer.continuous = on; });
-      model.globals.explode = start;
-      app.viewer.updateAll();
-      downloadBlob(blob, shotFileName(model.fileName, new Date(), 'webm'));
+      const { blob } = await recordVideo(app.viewer, {
+        scale: Number(this.vscale.value), transparent: this.vtransparent.checked, background: this.bgValue,
+        helpers: this.helpers.checked, labels: this.labels.checked, planes: this.planes.checked, selection: this.selHl.checked,
+      }, app.annotations, {
+        format, fps, frames: Math.round(this.videoSeconds() * fps) + 1,
+        progress: (m) => app.status(m),
+        // One motion takes the set time exactly. both: explode (first half), then assemble (second half).
+        setT: (t) => {
+          const e = mode === 'out' ? ease(t) : mode === 'in' ? 1 - ease(t) : t < 0.5 ? ease(t * 2) : 1 - ease(t * 2 - 1);
+          model.globals.explode = peak * e;
+          app.viewer.updateAll();
+        },
+      });
+      downloadBlob(blob, shotFileName(model.fileName, new Date(), format));
       app.status('Video saved.');
     } catch (e) {
-      model.globals.explode = start;
-      app.viewer.updateAll();
       app.status('Recording failed: ' + /** @type {any} */ (e).message);
     } finally {
+      model.globals.explode = start;
+      app.viewer.updateAll();
       this.recBtn.disabled = false;
     }
   }

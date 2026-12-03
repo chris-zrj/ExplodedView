@@ -147,6 +147,17 @@ to stop. Stopping keeps the value, as one undo step. Undo stops Play and goes
 back to the value from before Play.
 
 The video can play explode and assemble, explode only, or assemble only.
+**Time** is the time for one motion. "Explode, then assemble" has two motions,
+so the video is two times as long (Time 0.5 s gives a 1 s video).
+
+**Format** is WebM or GIF. **FPS** is 10 to 30, 60 or 120 for WebM, and 10 to 50
+for GIF (GIF delays are in 1/100 s, so 50 fps is the maximum; the list changes
+when you change the format). **Scale** 1x is the size of the 3D view. 0.5x makes
+smaller files. **No background** makes a transparent video. The video uses the
+overlay options of the Screenshot box (labels, arrows and traces, section planes,
+selection highlight). The app draws every frame one by one, like a screenshot, so
+the length is exact. Your choices are kept in this browser. The GIF is made in
+the browser (`web/js/gif.js`): one 256-color palette, endless loop.
 
 ## Colors
 
@@ -336,7 +347,7 @@ Ctrl+A select all, Delete delete the selected callouts, Esc clear the selection
   trace lines (style: color, width, dashed), session save and load (JSON, also by
   drag and drop), standard views, Fit, camera bookmarks, B-rep edges, section
   planes with caps (slice or cutaway, per-part), axis indicator with six
-  directions, WebM video of explode and assemble, seven themes (Classic light and dark,
+  directions, WebM or GIF video of explode and assemble (FPS, scale, transparent), seven themes (Classic light and dark,
   Modern light and dark, Fluent, Material 3 and Liquid glass).
 - Quality: smooth, antialiased edge lines (fat lines), no lines inside fillets
   and chamfers (only B-rep face borders), tangent edges on/off, mesh quality
@@ -364,7 +375,8 @@ web/js/axisDrag.js          axis-drag math and pointer handling
 web/js/commands.js          command stack (undo/redo)
 web/js/session.js           session JSON save/load and migration of versions 1 and 2
 web/js/scene.js             three.js viewer
-web/js/screenshot.js        PNG capture, clipboard, ZIP, WebM
+web/js/screenshot.js        PNG capture, clipboard, ZIP, frame-by-frame video (WebM, GIF)
+web/js/gif.js               GIF89a encoder (median cut, LZW)
 web/js/selection.js         selection state
 web/js/themes.js            theme list and background colors
 web/js/main.js              app wiring (App class), keys, menus, Play
@@ -499,6 +511,13 @@ A session file has a `version` (now 3). The rules:
   1 pixel wide at 2x and 4x.
 - Copy to clipboard needs browser support for PNG (Chrome and Edge: yes).
 - WebM needs MediaRecorder (Chrome, Edge, Firefox; not Safari).
+- GIF has 256 colors and on/off transparency (a pixel is clear or full). Edges on a
+  transparent background are hard. GIF files are big for long videos; use 0.5x.
+- Transparent WebM plays in Chrome, Edge and Firefox. Many players and editors
+  show black.
+- The app keeps all video frames in memory before it records WebM (up to about
+  500 MB). A longer or bigger video renders while it records, and then a slow
+  computer can make the video longer than set.
 - Speed: with 201 parts and edges on, one frame takes about 3 ms and one click
   (pick) about 3 ms in software OpenGL (no GPU, headless test). A normal GPU is
   faster. This was not measured on a real GPU.
