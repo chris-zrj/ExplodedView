@@ -2,6 +2,7 @@
 import { h, field, fmt } from './dom.js';
 import { defaultLabel, HATCH_TYPES } from '../partModel.js';
 import { distinctColors } from '../colors.js';
+import { liveNum, nudgeInModelUnits } from './numField.js';
 
 /** @typedef {import('../main.js').App} App */
 
@@ -63,13 +64,9 @@ export class PropsPanel {
     txt.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { tle.cancel(); txt.blur(); } });
     fsLab.append(field('Text', txt));
     fsLab.append(h('div', { class: 'note' }, 'Empty = part name. Enter = new line. The label updates while you type.'));
-    const size = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 6, max: 96, step: 1, value: p.label.size ?? '',
-      placeholder: String(model.globals.labels.size) }));
-    size.addEventListener('change', () => {
-      const v = size.value === '' ? null : Math.max(6, Math.min(96, Number(size.value)));
-      setParts('Label size', 'label', (q) => ({ ...q.label, size: v }));
-    });
-    fsLab.append(field('Size', size, h('span', { class: 'note' }, 'px (empty = default)')));
+    const size = liveNum(app, 'Label size', (v) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...q.label, size: v } })),
+      { kind: 'px', value: p.label.size ?? null, min: 6, max: 96, step: 1, allowEmpty: true, placeholder: String(model.globals.labels.size) });
+    fsLab.append(field('Size', size, h('span', { class: 'note' }, '(empty = default)')));
     fsLab.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Automatic label place', onclick: () => setParts('Reset label place', 'label', (q) => ({ ...q.label, dx: null, dy: null })) }, 'Auto place'),
       h('button', { title: 'Anchor at the part center', onclick: () => setParts('Reset label anchor', 'label', (q) => ({ ...q.label, anchor: null })) }, 'Center anchor'),
@@ -102,15 +99,13 @@ export class PropsPanel {
     fsMove.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Click two points on the model', onclick: () => app.startPick('points') }, 'Axis by 2 points'),
       h('button', { title: 'Click a flat face (normal) or a round face (center axis)', onclick: () => app.startPick('face') }, 'Axis from face')));
-    const step = Math.pow(10, Math.floor(Math.log10(Math.max(model.radius / 100, 1e-9))));
-    const off = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step, value: fmt(u.offset, 4), 'data-role': 'offset' }));
-    off.addEventListener('change', () => {
-      const v = parseFloat(off.value);
-      if (!isFinite(v)) return;
-      const delta = v - u.offset; // same delta for all selected units
-      app.change('Set offset', units.map((x) => ({ ...uref(x), key: 'offset', value: x === u ? v : x.offset + delta })));
-    });
-    fsMove.append(field('Offset', off, h('span', {}, model.units.split(' ')[0])));
+    // Start values are fixed now: the model changes while a button repeats.
+    const offStart = units.map((x) => x.offset);
+    const u0 = u.offset;
+    const off = liveNum(app, 'Set offset', (v) => units.map((x, i) => ({ ...uref(x), key: 'offset', value: x === u ? v : offStart[i] + (/** @type {number} */ (v) - u0) })), // same delta for all selected units
+      { kind: 'length', value: u.offset });
+    off.dataset.role = 'offset';
+    fsMove.append(field('Offset', off));
     const tr = /** @type {HTMLSelectElement} */ (h('select', { title: 'Trace line from the start position' },
       ...[['', 'Default (' + (model.globals.traces.show ? 'on' : 'off') + ')'], ['1', 'Show'], ['0', 'Hide']]
         .map(([v, t]) => h('option', { value: v, selected: (p.trace === null || p.trace === undefined ? '' : p.trace ? '1' : '0') === v }, t))));
@@ -134,15 +129,11 @@ export class PropsPanel {
     ])));
     fsEx.append(field('Mode', ex));
     const tgt = model.explodeTarget(u);
-    const dist = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step, value: fmt(tgt, 3), title: 'Signed distance along the axis at Explode 100 %' }));
-    dist.addEventListener('change', () => {
-      const v = parseFloat(dist.value);
-      if (!isFinite(v)) return;
-      app.change('Explode distance', units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: v }]));
-    });
-    fsEx.append(field('Distance', dist, h('span', {}, model.units.split(' ')[0])));
-    const stepIn = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, max: 99, step: 1, value: u.explodeStep || 0, title: 'Order: step 0 moves first, then 1, ...' }));
-    stepIn.addEventListener('change', () => app.change('Explode step', units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.max(0, Math.min(99, Math.round(Number(stepIn.value) || 0))) }))));
+    const dist = liveNum(app, 'Explode distance', (v) => units.flatMap((x) => [{ ...uref(x), key: 'explodeDir', value: 'dist' }, { ...uref(x), key: 'explodeDist', value: v }]),
+      { kind: 'length', value: tgt, title: 'Signed distance along the axis at Explode 100 %' });
+    fsEx.append(field('Distance', dist));
+    const stepIn = liveNum(app, 'Explode step', (v) => units.map((x) => ({ ...uref(x), key: 'explodeStep', value: Math.round(v ?? 0) })),
+      { kind: 'int', value: u.explodeStep || 0, min: 0, max: 99, title: 'Order: step 0 moves first, then 1, ...' });
     fsEx.append(field('Step', stepIn, h('span', { class: 'note' }, `of ${model.explodeSteps()} (0 = first)`)));
     fsEx.append(h('div', { class: 'btn-row' },
       h('button', { title: 'Drag the part where it should be when exploded, then click: that place becomes its exploded place', onclick: () => app.setExplodeFromCurrent(units) }, 'Set from current place'),
@@ -183,15 +174,11 @@ export class PropsPanel {
     hType.addEventListener('change', () => setParts('Hatch', 'hatch', mkHatch(hType.value ? { type: hType.value } : null)));
     fsSec.append(field('Hatch', hType));
     if (own) {
-      const ang = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 15, value: hs.angle }));
-      ang.addEventListener('change', () => setParts('Hatch angle', 'hatch', mkHatch({ angle: Number(ang.value) || 0 })));
-      fsSec.append(field('Angle', ang, h('span', {}, '°')));
-      const sp = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 'any', min: 0, value: p.hatch?.spacing ?? '', placeholder: fmt(hs.spacing, 2) }));
-      sp.addEventListener('change', () => setParts('Hatch spacing', 'hatch', mkHatch({ spacing: sp.value === '' ? null : Math.max(1e-6, Number(sp.value)) })));
-      fsSec.append(field('Spacing', sp, h('span', {}, model.units.split(' ')[0])));
-      const wd = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 0.5, min: 0.5, max: 6, value: hs.width }));
-      wd.addEventListener('change', () => setParts('Hatch width', 'hatch', mkHatch({ width: Math.max(0.5, Math.min(6, Number(wd.value) || 1)) })));
-      fsSec.append(field('Line width', wd, h('span', {}, 'px')));
+      const hatchNum = (label, key, o) => liveNum(app, label, (v) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'hatch', value: mkHatch({ [key]: v })(q) })), o);
+      fsSec.append(field('Angle', hatchNum('Hatch angle', 'angle', { kind: 'angle', value: hs.angle })));
+      fsSec.append(field('Spacing', hatchNum('Hatch spacing', 'spacing', { kind: 'length', value: p.hatch?.spacing ?? null, min: 1e-6, allowEmpty: true,
+        placeholder: fmt(hs.spacing, 2), step: () => nudgeInModelUnits() / 10 })));
+      fsSec.append(field('Line width', hatchNum('Hatch width', 'width', { kind: 'px', value: hs.width, min: 0.5, max: 6 })));
       fsSec.append(field('Line color', app.colorEdit('Hatch color', hs.color, (hex) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'hatch', value: mkHatch({ color: hex })(q) })))));
     } else {
       fsSec.append(h('div', { class: 'note' }, `Uses the default: ${hs.on ? hs.type.toUpperCase() + ', ' + fmt(hs.angle, 0) + '°' : 'no hatch'}.`));
@@ -210,9 +197,9 @@ export class PropsPanel {
   /** Update only the offset field (fast path during a drag). */
   syncOffset() {
     const { model, selection } = this.app;
-    const f = /** @type {HTMLInputElement|null} */ (this.el.querySelector('input[data-role="offset"]'));
+    const f = /** @type {any} */ (this.el.querySelector('[data-role="offset"]'));
     if (!f || !model || !selection.primary) return;
     const p = model.partById.get(selection.primary);
-    if (p) f.value = fmt(model.unitOf(p).offset, 4);
+    if (p) f.setValue(model.unitOf(p).offset);
   }
 }

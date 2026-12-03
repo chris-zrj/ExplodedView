@@ -14,6 +14,8 @@ import { LINE_TYPES } from './partModel.js';
 import { regionPoints } from './viewCube.js';
 import { DISTINCT, deltaE, bestColor, distinctColors } from './colors.js';
 import { weldedNormals } from './edges.js';
+import { parseExpr, mmPerUnit } from './expr.js';
+import { numField, setLengthUnit, setNudgeMm, getNudgeMm } from './ui/numField.js';
 
 const results = [];
 function test(name, fn) {
@@ -567,6 +569,53 @@ test('session: newer file (unknown keys) loads, old field "pos" is also written'
   const r = sessionToChanges(m, json);
   m.apply(r.changes);
   assert(r.newer && m.parts[0].offset === 7 && !('futureGlobal' in m.globals) && !('futurePartKey' in m.parts[0]));
+});
+
+// ---- expressions and number fields -----------------------------------------------------------
+const ev = (t, unit) => { const r = parseExpr(t, unit === undefined ? {} : { unit }); return r.ok ? r.value : null; };
+test('expr: numbers and operators', () => {
+  near(ev('25.4*2'), 50.8); near(ev('2*(3+4)'), 14); near(ev('-5'), -5); near(ev('--5'), 5); near(ev('10/4'), 2.5);
+  near(ev('1e2'), 100); near(ev('.5+0.25'), 0.75); near(ev(' 2 + 3 * 4 '), 14); near(ev('−3'), -3); near(ev('2*-3'), -6);
+});
+test('expr: units in a length field', () => {
+  near(ev('1in', 'mm'), 25.4); near(ev('1"', 'mm'), 25.4); near(ev('2 cm', 'mm'), 20); near(ev('1m', 'mm'), 1000); near(ev('1ft', 'mm'), 304.8);
+  near(ev('5mm+1in', 'mm'), 30.4); near(ev('25.4mm', 'in'), 1); near(ev('7', 'in'), 7); near(ev('(1+1)in', 'mm'), 50.8);
+  near(ev('1in', 'mm (assumed)'), 25.4); near(mmPerUnit('ft'), 304.8);
+});
+test('expr: bad input is refused', () => {
+  for (const t of ['', '  ', '2+', '(1+2', '1+2)', 'abc', '2**3', '1/0', '1..2', '5 foo', '3min', 'alert(1)', '1;2', '2 3']) assert(ev(t, 'mm') === null, 'accepted: ' + t);
+  assert(ev('1in') === null && ev('2mm', null) === null, 'units must be refused in a plain field');
+  near(ev('2*(3+4)'), 14);
+});
+test('numField: [+] and Shift/Alt steps, one undo step per press, typed expression', () => {
+  setLengthUnit('mm'); const keep = getNudgeMm(); setNudgeMm(10);
+  const log = [];
+  const f = numField({ value: 0, kind: 'length', onPreview: (v) => log.push(['p', v]), onCommit: (v) => log.push(['c', v]) });
+  const [minus, plus] = f.querySelectorAll('button');
+  const press = (b, o = {}) => { b.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, ...o })); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); };
+  press(plus); press(plus, { shiftKey: true }); press(minus, { altKey: true });
+  assert(deepEq(log, [['p', 10], ['c', 10], ['p', 110], ['c', 110], ['p', 109], ['c', 109]]), JSON.stringify(log));
+  f.input.value = '1in'; f.input.dispatchEvent(new Event('input'));
+  assert(!f.input.classList.contains('invalid'));
+  f.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  near(log.at(-1)[1], 25.4); assert(log.at(-1)[0] === 'c');
+  f.input.value = '2+'; f.input.dispatchEvent(new Event('input'));
+  assert(f.input.classList.contains('invalid'), 'red outline missing');
+  const n = log.length; f.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  assert(log.length === n && f.input.classList.contains('invalid'), 'invalid input must not commit');
+  f.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  assert(f.input.value === '25.4' && !f.input.classList.contains('invalid'), 'Esc restores: ' + f.input.value);
+  setNudgeMm(keep);
+});
+test('numField: min/max clamp and units refused in non-length fields', () => {
+  const log = [];
+  const f = numField({ value: 6, kind: 'px', min: 6, max: 8, step: 1, onCommit: (v) => log.push(v) });
+  const [minus, plus] = f.querySelectorAll('button');
+  const press = (b) => { b.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); };
+  press(plus); press(plus); press(plus); press(minus);
+  assert(deepEq(log, [7, 8, 7]), JSON.stringify(log));
+  f.input.value = '2mm'; f.input.dispatchEvent(new Event('input'));
+  assert(f.input.classList.contains('invalid'), 'unit accepted in a px field');
 });
 
 // ---- misc ----------------------------------------------------------------------------------

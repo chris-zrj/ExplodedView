@@ -1,6 +1,7 @@
 // View tab: camera (projection, scale, model frame), colors, edges, traces, quality, theme, bookmarks.
 import { h, field, fmt } from './dom.js';
 import { colorField } from './colorField.js';
+import { numField } from './numField.js';
 import { LINE_TYPES } from '../partModel.js';
 import { THEMES } from '../themes.js';
 
@@ -32,12 +33,7 @@ export class DisplayPanel {
       b.addEventListener('change', () => app.setViewOption({ [key]: b.checked }));
       return h('label', { class: 'inline', title }, b, label);
     };
-    const num = (value, attrs, onChange) => {
-      const i = /** @type {HTMLInputElement} */ (h('input', { type: 'number', value, ...attrs }));
-      i.addEventListener('change', () => onChange(Number(i.value)));
-      i.addEventListener('keydown', (e) => e.stopPropagation());
-      return i;
-    };
+    const num = (value, o, onChange) => numField({ value, ...o, onCommit: (v) => onChange(/** @type {number} */ (v)) });
 
     // ---- Camera
     const fsC = h('fieldset', {}, h('legend', {}, 'Camera'));
@@ -81,10 +77,10 @@ export class DisplayPanel {
     const lock = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: o.fixedScale }));
     lock.addEventListener('change', () => app.setViewOption({ fixedScale: lock.checked, projection: 'ortho' }));
     fsS.append(h('div', { class: 'btn-row' }, h('label', { class: 'inline', title: 'Orthographic view, zoom locked: the same scale for every model' }, lock, 'Fixed scale (orthographic, zoom locked)')));
-    const a = num(o.scaleA, { min: 0.001, step: 'any', style: { width: '54px' } }, (x) => app.setViewOption({ scaleA: Math.max(0.001, x || 1) }));
-    const b = num(o.scaleB, { min: 0.001, step: 'any', style: { width: '54px' } }, (x) => app.setViewOption({ scaleB: Math.max(0.001, x || 1) }));
+    const a = num(o.scaleA, { kind: 'ratio', min: 0.001 }, (x) => app.setViewOption({ scaleA: Math.max(0.001, x || 1) }));
+    const b = num(o.scaleB, { kind: 'ratio', min: 0.001 }, (x) => app.setViewOption({ scaleB: Math.max(0.001, x || 1) }));
     fsS.append(field('Scale', a, h('span', {}, ':'), b));
-    const dpi = num(o.dpi, { min: 10, max: 2400, step: 1, style: { width: '64px' } }, (x) => app.setViewOption({ dpi: Math.max(10, Math.min(2400, x || 96)) }));
+    const dpi = num(o.dpi, { kind: 'dpi', min: 10, max: 2400 }, (x) => app.setViewOption({ dpi: Math.max(10, Math.min(2400, x || 96)) }));
     fsS.append(field('Print dpi', dpi));
     const ppu = v.fixedPxPerUnit();
     const unit = m ? m.units.split(' ')[0] : 'mm';
@@ -100,9 +96,8 @@ export class DisplayPanel {
     // ---- Explode (model setting)
     const fsX = h('fieldset', {}, h('legend', {}, 'Explode'));
     if (m) {
-      const unit = m.units.split(' ')[0];
-      fsX.append(field('Auto gap', num(+(m.globals.explodeGap * m.radius).toFixed(2), { min: 0, step: 'any', style: { width: '72px' } },
-        (x) => app.change('Explode gap', [{ kind: 'global', id: '', key: 'explodeGap', value: Math.max(0, x || 0) / m.radius }])), h('span', {}, unit)));
+      fsX.append(field('Auto gap', num(+(m.globals.explodeGap * m.radius).toFixed(2), { kind: 'length', min: 0 },
+        (x) => app.change('Explode gap', [{ kind: 'global', id: '', key: 'explodeGap', value: Math.max(0, x || 0) / m.radius }]))));
       fsX.append(h('div', { class: 'note' }, `Steps: ${m.explodeSteps()}. Set distance and step per part in the Part tab.`));
       fsX.append(h('div', { class: 'btn-row' },
         h('button', { title: 'Drag parts to their exploded places, then click: all moved parts keep these places as their exploded places',
@@ -143,7 +138,7 @@ export class DisplayPanel {
     // ---- Edges (view option)
     const fsE = h('fieldset', {}, h('legend', {}, 'Edges'));
     fsE.append(h('div', { class: 'btn-row' }, chk('Show edges', 'edges', 'B-rep edges'), chk('Tangent edges', 'tangentEdges', 'Edges where faces meet smoothly (fillet borders)')));
-    fsE.append(field('Width', num(o.edgeWidth, { min: 0.5, max: 6, step: 0.1 }, (x) => app.setViewOption({ edgeWidth: Math.max(0.5, Math.min(6, x || 1)) })), h('span', {}, 'px')));
+    fsE.append(field('Width', num(o.edgeWidth, { kind: 'px', min: 0.5, max: 6, step: 0.1 }, (x) => app.setViewOption({ edgeWidth: Math.max(0.5, Math.min(6, x || 1)) }))));
     const oldEdge = o.edgeColor;
     fsE.append(field('Color', colorField(o.edgeColor, { preview: (x) => v.setOptions({ edgeColor: x }), commit: (x) => app.setViewOption({ edgeColor: x }), cancel: () => v.setOptions({ edgeColor: oldEdge }) })));
     el.append(fsE);
@@ -163,10 +158,10 @@ export class DisplayPanel {
         h('option', { value: '1.3', selected: Math.abs(t.width - 1.3) < 0.01 }, 'Thin 0.35 mm (1.3 px)'),
         h('option', { value: '2.6', selected: Math.abs(t.width - 2.6) < 0.01 }, 'Thick 0.7 mm (2.6 px)'),
         h('option', { value: '', selected: ![1.3, 2.6].some((w) => Math.abs(t.width - w) < 0.01) }, 'Custom')));
-      const tw = num(t.width, { min: 0.5, max: 8, step: 0.1, style: { width: '56px' } }, (x) => setT('Trace width', { width: Math.max(0.5, Math.min(8, x || 1)) }));
+      const tw = num(t.width, { kind: 'px', min: 0.5, max: 8, step: 0.1 }, (x) => setT('Trace width', { width: Math.max(0.5, Math.min(8, x || 1)) }));
       weight.addEventListener('change', () => { if (weight.value) setT('Trace width', { width: Number(weight.value) }); });
       fsT.append(field('Weight', weight, tw));
-      fsT.append(field('Dash size', num(t.scale, { min: 0.1, max: 10, step: 0.1, style: { width: '56px' } }, (x) => setT('Trace dash size', { scale: Math.max(0.1, Math.min(10, x || 1)) })),
+      fsT.append(field('Dash size', num(t.scale, { kind: 'ratio', min: 0.1, max: 10, unit: '' }, (x) => setT('Trace dash size', { scale: Math.max(0.1, Math.min(10, x || 1)) })),
         h('span', { class: 'note' }, 'x (1 = 96 dpi)')));
       const behind = /** @type {HTMLSelectElement} */ (h('select', {},
         ...[['hide', 'Hide'], ['hidden', 'Show as hidden line'], ['show', 'Show (no hiding)']].map(([val, n]) => h('option', { value: val, selected: t.behind === val }, n))));
