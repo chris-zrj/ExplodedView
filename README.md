@@ -431,6 +431,10 @@ file hash is not the same as the committed copy.
   screenshots (labels, 2x size, alpha channel, ZIP), section caps and hatch,
   traces, the view cube, fixed scale, WebM, session reset and load, close model,
   and a 201-part load.
+- `python tools/run_tests.py [unit|e2e|all] [--port N]` starts the server, runs
+  the unit tests and the e2e checks headless, and stops the server. Default is
+  `all` on port 8765. Exit code 0 means everything passed. Set `CHROME` to use
+  another browser.
 - `run.py` with Chrome `--app` under Xvfb: window closed → server stopped in
   9.7 s (window killed, heartbeat timeout) and 3.5 s (normal close). A page
   reload does not stop the server.
