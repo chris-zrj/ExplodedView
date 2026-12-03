@@ -169,7 +169,7 @@ legend { padding: 0 3px; background: var(--face); }
 .field .ctl > input[type="text"], .field .ctl > textarea { flex: 1; }
 .field .ctl > select { flex: 1 1 60px; min-width: 56px; }
 .field .val { width: 36px; text-align: right; font: var(--mono); }
-.field .color-src { margin: 0 0 0 3px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field .color-src { margin: -2px 0 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
 .grow-item.selected { background: var(--sel); color: var(--seltext); }
 .grow-item .name { cursor: default; }
