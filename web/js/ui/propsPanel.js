@@ -1,6 +1,7 @@
 // Part tab: properties of the selected part(s). Edits go through app.change / app.liveEdit (commands).
 import { h, field, fmt } from './dom.js';
-import { defaultLabel, HATCH_TYPES } from '../partModel.js';
+import { HATCH_TYPES } from '../partModel.js';
+import { calloutBox, partCallouts } from './calloutPanel.js';
 import { distinctColors } from '../colors.js';
 import { liveNum, nudgeInModelUnits } from './numField.js';
 
@@ -16,8 +17,20 @@ export class PropsPanel {
   render() {
     const { model, selection } = this.app;
     this.el.replaceChildren();
+    // Callout box first when a callout is selected.
+    const co = model && this.app.callout ? model.calloutById(this.app.callout) : null;
+    const focus = this.app._focusCallout;
+    this.app._focusCallout = null;
+    if (co) {
+      const box = calloutBox(this.app, co);
+      this.el.append(box.el);
+      if (focus) {
+        box.text.focus();
+        if (focus === 'select') box.text.select(); else box.text.setSelectionRange(box.text.value.length, box.text.value.length);
+      }
+    }
     if (!model || !selection.ids.size) {
-      this.el.append(h('div', { class: 'empty' }, model ? 'Select a part in the 3D view or in the list.' : 'No model. Use File > Open.'));
+      if (!co) this.el.append(h('div', { class: 'empty' }, model ? 'Select a part in the 3D view or in the list.' : 'No model. Use File > Open.'));
       return;
     }
     const ids = [...selection.ids];
@@ -46,31 +59,6 @@ export class PropsPanel {
     gs.addEventListener('change', () => app.setGroup(ids, gs.value || null));
     fsPart.append(field('Group', gs));
     fsPart.append(h('div', { class: 'note' }, p.treePath));
-
-    // ---- Label (first when the user clicked a label)
-    const fsLab = h('fieldset', { id: 'labelBox' }, h('legend', {}, 'Label'));
-    const shown = parts.every((q) => model.labelShown(q));
-    const show = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: shown }));
-    show.addEventListener('change', () => app.markLabels(ids, show.checked));
-    fsLab.append(field('Show', h('label', { class: 'inline' }, show, 'Label in 3D view')));
-    const txt = /** @type {HTMLTextAreaElement} */ (h('textarea', { rows: 3, disabled: multi, placeholder: p.name + ' (part name)' }));
-    txt.value = p.label.text ?? '';
-    txt.defaultValue = txt.value;
-    // The label changes while you type; one undo step when you leave the box.
-    const tle = app.liveEdit('Label text');
-    const mkText = () => [{ kind: 'part', id: p.id, key: 'label', value: { ...p.label, text: txt.value.trim() ? txt.value : null, show: p.label.show ?? (model.labelShown(p) ? null : true) } }];
-    txt.addEventListener('input', () => tle.preview(mkText()));
-    txt.addEventListener('change', () => { txt.defaultValue = txt.value; tle.commit(mkText()); if (model.globals.labels.mode === 'off') app.markLabels([p.id], true); });
-    txt.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') { tle.cancel(); txt.blur(); } });
-    fsLab.append(field('Text', txt));
-    fsLab.append(h('div', { class: 'note' }, 'Empty = part name. Enter = new line. The label updates while you type.'));
-    const size = liveNum(app, 'Label size', (v) => parts.map((q) => ({ kind: 'part', id: q.id, key: 'label', value: { ...q.label, size: v } })),
-      { kind: 'px', value: p.label.size ?? null, min: 6, max: 96, step: 1, allowEmpty: true, placeholder: String(model.globals.labels.size) });
-    fsLab.append(field('Size', size, h('span', { class: 'note' }, '(empty = default)')));
-    fsLab.append(h('div', { class: 'btn-row' },
-      h('button', { title: 'Automatic label place', onclick: () => setParts('Reset label place', 'label', (q) => ({ ...q.label, dx: null, dy: null })) }, 'Auto place'),
-      h('button', { title: 'Anchor at the part center', onclick: () => setParts('Reset label anchor', 'label', (q) => ({ ...q.label, anchor: null })) }, 'Center anchor'),
-      h('button', { title: 'Default text, place and size', onclick: () => setParts('Reset label', 'label', (q) => ({ ...defaultLabel(), show: q.label.show })) }, 'Reset')));
 
     // ---- Move
     const fsMove = h('fieldset', {}, h('legend', {}, p.group ? `Move (group "${model.groups.get(p.group)?.name}")` : 'Move'));
@@ -184,14 +172,7 @@ export class PropsPanel {
       fsSec.append(h('div', { class: 'note' }, `Uses the default: ${hs.on ? hs.type.toUpperCase() + ', ' + fmt(hs.angle, 0) + '°' : 'no hatch'}.`));
     }
 
-    if (this.app._focusLabel) { this.el.append(fsLab, fsMove, fsEx, fsLook, fsSec); } else { this.el.append(fsMove, fsEx, fsLook, fsSec, fsLab); }
-    const focus = this.app._focusLabel;
-    this.app._focusLabel = null;
-    if (focus && !multi) {
-      fsLab.scrollIntoView({ block: 'nearest' });
-      txt.focus();
-      if (focus === 'select') txt.select(); else txt.setSelectionRange(txt.value.length, txt.value.length);
-    }
+    this.el.append(fsMove, fsEx, fsLook, fsSec, partCallouts(app, p.id));
   }
 
   /** Update only the offset field (fast path during a drag). */

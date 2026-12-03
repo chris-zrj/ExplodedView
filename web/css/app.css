@@ -165,8 +165,12 @@ legend { padding: 0 3px; background: var(--face); }
 .field .ctl > select { flex: 1 1 60px; min-width: 56px; }
 .field .val { width: 36px; text-align: right; font: var(--mono); }
 .btn-row { display: flex; flex-wrap: wrap; gap: 3px; margin: 4px 0; }
-.note-item { border: 1px solid var(--shadow); padding: 4px; margin: 4px 0; }
-.note-item textarea { width: 100%; }
+.grow-item.selected { background: var(--sel); color: var(--seltext); }
+.grow-item .name { cursor: default; }
+.callout-targets { display: flex; flex-wrap: wrap; gap: 3px; }
+.callout-targets .chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--shadow); padding: 0 0 0 4px; max-width: 100%; }
+#calloutBox details { margin-top: 4px; }
+#calloutBox summary { cursor: default; }
 .note { color: var(--muted); margin: 3px 0; overflow-wrap: anywhere; }
 .empty { color: var(--muted); padding: 4px 0; }
 .plane-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px auto; gap: 3px; align-items: center; margin: 6px 0 2px; }
